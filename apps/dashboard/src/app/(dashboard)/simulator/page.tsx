@@ -391,7 +391,6 @@ export default function SimulatorPage() {
                   icon={MessageSquareText}
                   title="No simulator messages"
                   description="Create a fake customer and send an incoming message to create the first conversation."
-                  actionLabel="Send a message"
                 />
               )}
             </CardContent>

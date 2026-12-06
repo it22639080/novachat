@@ -2,6 +2,7 @@ import { Prisma, prisma } from "@novachat/database";
 import {
   BufferJSON,
   initAuthCreds,
+  proto,
   type AuthenticationCreds,
   type AuthenticationState,
   type SignalDataSet,
@@ -28,16 +29,21 @@ function decodeState(value: unknown): StoredAuthState {
 
 export class WhatsAppWebAuthStore {
   private state: StoredAuthState;
+  private pendingSave: Promise<void> = Promise.resolve();
+  private revision = 0;
+  private persistedRevision = 0;
+  private deleted = false;
 
   private constructor(
     private readonly tenantId: string,
     private readonly connectionId: string,
-    initialState: StoredAuthState
+    initialState: StoredAuthState,
+    private readonly ownerInstanceId?: string
   ) {
     this.state = initialState;
   }
 
-  static async create(tenantId: string, connectionId: string) {
+  static async create(tenantId: string, connectionId: string, ownerInstanceId?: string) {
     const session = await prisma.whatsAppWebSession.findFirstOrThrow({
       where: { id: connectionId, tenantId, deletedAt: null }
     });
@@ -49,7 +55,7 @@ export class WhatsAppWebAuthStore {
           keys: {}
         };
 
-    return new WhatsAppWebAuthStore(tenantId, connectionId, state);
+    return new WhatsAppWebAuthStore(tenantId, connectionId, state, ownerInstanceId);
   }
 
   get authenticationState(): AuthenticationState {
@@ -63,13 +69,16 @@ export class WhatsAppWebAuthStore {
           for (const id of ids) {
             const value = bucket[id];
             if (value) {
-              result[id] = value;
+              result[id] = (type === "app-state-sync-key"
+                ? proto.Message.AppStateSyncKeyData.fromObject(value)
+                : value) as SignalDataTypeMap[T];
             }
           }
 
           return result;
         },
         set: async (data: SignalDataSet) => {
+          if (this.deleted) return;
           for (const [type, values] of Object.entries(data) as Array<
             [keyof SignalDataTypeMap, Record<string, SignalDataTypeMap[keyof SignalDataTypeMap] | null>]
           >) {
@@ -86,6 +95,7 @@ export class WhatsAppWebAuthStore {
           await this.save();
         },
         clear: async () => {
+          if (this.deleted) return;
           this.state.keys = {};
           await this.save();
         }
@@ -94,20 +104,27 @@ export class WhatsAppWebAuthStore {
   }
 
   async updateCredentials(update: Partial<AuthenticationCreds>) {
-    this.state.creds = {
-      ...this.state.creds,
-      ...update
-    };
+    if (this.deleted) return;
+    // Baileys retains this object. Replacing it leaves the live socket with stale credentials.
+    Object.assign(this.state.creds, update);
     await this.save();
   }
 
+  async flush() {
+    await this.pendingSave.catch(() => undefined);
+    if (!this.deleted && this.persistedRevision < this.revision) await this.save();
+  }
+
   async delete() {
+    this.deleted = true;
+    await this.pendingSave.catch(() => undefined);
     this.state = {
       creds: initAuthCreds(),
       keys: {}
     };
-    await prisma.whatsAppWebSession.update({
-      where: { id: this.connectionId },
+    await prisma.whatsAppWebSession.updateMany({
+      where: { id: this.connectionId, tenantId: this.tenantId, deletedAt: null,
+        ...(this.ownerInstanceId ? { connectedInstanceId: this.ownerInstanceId } : {}) },
       data: {
         encryptedSessionState: null,
         sessionKeyVersion: 1
@@ -116,16 +133,20 @@ export class WhatsAppWebAuthStore {
   }
 
   private async save() {
-    await prisma.whatsAppWebSession.updateMany({
-      where: {
-        id: this.connectionId,
-        tenantId: this.tenantId,
-        deletedAt: null
-      },
-      data: {
-        encryptedSessionState: encryptSessionState(encodeState(this.state)),
-        sessionKeyVersion: 1
-      }
+    const revision = ++this.revision;
+    const encryptedSessionState = encryptSessionState(encodeState(this.state));
+    // Credential and Signal-key events can overlap. Persist snapshots in order so
+    // an older, slower write cannot overwrite the latest linked-device state.
+    const save = this.pendingSave.catch(() => undefined).then(async () => {
+      const saved = await prisma.whatsAppWebSession.updateMany({
+        where: { id: this.connectionId, tenantId: this.tenantId, deletedAt: null, explicitDisconnect: false,
+          ...(this.ownerInstanceId ? { connectedInstanceId: this.ownerInstanceId } : {}) },
+        data: { encryptedSessionState, sessionKeyVersion: 1 }
+      });
+      if (!saved.count) throw new Error("WhatsApp Web session is no longer eligible for credential updates");
+      this.persistedRevision = revision;
     });
+    this.pendingSave = save;
+    await save;
   }
 }

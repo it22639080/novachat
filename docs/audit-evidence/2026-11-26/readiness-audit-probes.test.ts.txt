@@ -1,0 +1,197 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import request from "supertest";
+
+const mocks = vi.hoisted(() => {
+  const calls: Array<{ fn: any; name: string }> = [];
+  const delegates = new Map();
+  const makeCall = (name: string) => {
+    const fn = vi.fn(() => { throw new Error(`Unexpected database access: ${name}`); });
+    calls.push({ fn, name });
+    return fn;
+  };
+  const db: any = new Proxy({}, { get(_target, model: string) {
+    if (!delegates.has(model)) {
+      const methods = new Map();
+      delegates.set(model, model.startsWith("$") ? makeCall(model) : new Proxy({}, { get(_t, method: string) {
+        if (!methods.has(method)) methods.set(method, makeCall(`${model}.${method}`));
+        return methods.get(method);
+      } }));
+    }
+    return delegates.get(model);
+  } });
+  const redisData = new Map<string, string>();
+  const redis = {
+    get: vi.fn(async (key: string) => redisData.get(key) ?? null),
+    set: vi.fn(async (key: string, value: string, _ex: string, _ttl: number, nx?: string) => {
+      if (nx && redisData.has(key)) return null;
+      redisData.set(key, value);
+      return "OK";
+    }),
+    del: vi.fn(async (key: string) => Number(redisData.delete(key))),
+    eval: vi.fn(async (_script: string, _count: number, key: string, token: string) => {
+      if (redisData.get(key) === token) redisData.delete(key);
+      return 1;
+    })
+  };
+  return { db, calls, redis, redisData };
+});
+vi.mock("@novachat/database", async (load) => ({ ...await load<any>(), prisma: mocks.db }));
+vi.mock("../../infrastructure/redis/redis.js", () => ({ redisConnection: mocks.redis }));
+vi.mock("../../infrastructure/realtime/realtime.js", () => ({ publishTenantEvent: vi.fn(), publishTenantUserEvent: vi.fn() }));
+vi.mock("../../infrastructure/whatsapp-web/whatsapp-web-session-manager.js", () => ({ whatsAppWebSessionManager: {} }));
+
+import { createApp } from "../../app.js";
+import { tenantContext } from "../../presentation/middleware/tenant-context.js";
+import { requireActiveSubscription } from "../../presentation/middleware/account-access.js";
+import { AuthService } from "./auth-service.js";
+import { TokenService } from "../../infrastructure/auth/token-service.js";
+import { authCookieNames, clearAuthCookies, setAuthCookies } from "../../shared/http/cookies.js";
+import { BillingService } from "./billing-service.js";
+import { ChatbotService } from "./chatbot-service.js";
+import { MessageProcessingService } from "./message-processing-service.js";
+import { CommerceService } from "./commerce-service.js";
+import { AppointmentService } from "./appointment-service.js";
+import { PrismaMembershipRepository } from "../../infrastructure/repositories/prisma-membership-repository.js";
+import { orderInputSchema, type PlatformRole, type ChatbotFlowGraph } from "@novachat/shared-types";
+
+const tenantId = "11111111-1111-4111-8111-111111111111";
+const userId = "22222222-2222-4222-8222-222222222222";
+const foreignId = "33333333-3333-4333-8333-333333333333";
+const user = { id: userId, email: "test@example.test", name: "Test", isSuperAdmin: false };
+const meta = { ipAddress: undefined, userAgent: undefined };
+const now = new Date();
+const tokens = new TokenService();
+
+beforeEach(() => {
+  for (const { fn, name } of mocks.calls) fn.mockReset().mockImplementation(() => { throw new Error(`Unexpected database access: ${name}`); });
+  mocks.redisData.clear();
+  vi.clearAllMocks();
+  mocks.db.$transaction.mockImplementation(async (value: any) => typeof value === "function" ? value(mocks.db) : Promise.all(value));
+  mocks.db.rolePermission.findMany.mockResolvedValue([]);
+});
+afterEach(() => vi.restoreAllMocks());
+
+function activeMember(role: PlatformRole = "OWNER") {
+  mocks.db.tenantMember.findFirst.mockResolvedValue({ tenantId, role });
+  mocks.db.tenant.findFirst.mockResolvedValue({ status: "ACTIVE", rejectionReason: null });
+}
+function middlewareRequest() {
+  return { user, tenant: { id: tenantId, role: "OWNER", permissions: ["*"] }, params: {}, header: () => undefined } as any;
+}
+function runTenantContext(req: any) {
+  return new Promise((resolve) => tenantContext(req, {} as any, resolve));
+}
+
+import { WhatsAppService } from "./whatsapp-service.js";
+import { AiAssistantEngineService } from "./ai-assistant-engine-service.js";
+import { TeamService } from "./team-service.js";
+import { KnowledgeService } from "./knowledge-service.js";
+import { InboxService } from "./inbox-service.js";
+import { whatsAppOutboundService } from "./whatsapp-outbound-service.js";
+import { createRateLimiter } from "../../presentation/middleware/security.js";
+import { env } from "../../config/env.js";
+import { customerInputSchema, inboxConversationQuerySchema, createKnowledgeDocumentSchema } from "@novachat/shared-types";
+
+// Audit probes assert current defective behavior. These are not safety regression tests.
+describe("readiness audit: isolated reproduction of current defects", () => {
+  it("unsigned WhatsApp webhook reaches ingestion", async () => {
+    const ingest = vi.spyOn(WhatsAppService.prototype, "handleWebhook").mockResolvedValue({ messages: 0, statuses: 0, accounts: [] });
+    const response = await request(createApp()).post("/api/v1/webhooks/whatsapp").send({ entry: [] });
+    expect(response.status).toBe(200);
+    expect(ingest).toHaveBeenCalledOnce();
+  });
+  it("VIEWER can disable tenant AI settings", async () => {
+    activeMember("VIEWER");
+    const update = vi.spyOn(AiAssistantEngineService.prototype, "updateSettings").mockResolvedValue({} as any);
+    const token = tokens.createAccessToken({ user, tenant: { id: tenantId, role: "VIEWER" } });
+    const response = await request(createApp()).patch("/api/v1/ai/settings").set("Authorization", `Bearer ${token}`).send({ isEnabled: false });
+    expect(response.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(tenantId, { isEnabled: false });
+  });
+  it("VIEWER can reach WhatsApp account deletion", async () => {
+    activeMember("VIEWER");
+    const remove = vi.spyOn(WhatsAppService.prototype, "deleteAccount").mockResolvedValue({} as any);
+    const token = tokens.createAccessToken({ user, tenant: { id: tenantId, role: "VIEWER" } });
+    const response = await request(createApp()).delete(`/api/v1/whatsapp/accounts/${foreignId}`).set("Authorization", `Bearer ${token}`);
+    expect(response.status).toBe(200);
+    expect(remove).toHaveBeenCalledWith(tenantId, foreignId);
+  });
+  it("reinvitation overwrites an existing OWNER as INVITED VIEWER", async () => {
+    mocks.db.tenantMember.findFirst.mockResolvedValue({ id: "owner-membership", role: "OWNER", status: "ACTIVE" });
+    mocks.db.user.upsert.mockResolvedValue({ id: foreignId });
+    mocks.db.tenantMember.upsert.mockImplementation(async ({ update }: any) => ({ id: "owner-membership", ...update }));
+    mocks.db.auditLog.create.mockResolvedValue({});
+    const result = await new TeamService().inviteMember(tenantId, userId, { email: "owner@example.test", role: "VIEWER" }, meta);
+    expect(result).toMatchObject({ role: "VIEWER", status: "INVITED" });
+  });
+  it("knowledge schema and fetch accept an internal loopback URL", async () => {
+    const input = createKnowledgeDocumentSchema.parse({ title: "Audit", sourceType: "URL", sourceUrl: "http://127.0.0.1:4000/private" });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => "<p>private response</p>" });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await (new KnowledgeService() as any).fetchUrlText(input.sourceUrl);
+      expect(fetchMock).toHaveBeenCalledWith(input.sourceUrl, expect.any(Object));
+      expect(result).toContain("private response");
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("AGENT visibility OR overwrites the search OR", async () => {
+    mocks.db.conversation.findMany.mockResolvedValue([]);
+    mocks.db.conversation.count.mockResolvedValue(0);
+    await new InboxService().listConversations(tenantId, { userId, role: "AGENT" }, inboxConversationQuerySchema.parse({ search: "needle" }));
+    const where = mocks.db.conversation.findMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).not.toContain("needle");
+    expect(where.OR).toEqual([{ assignedUserId: userId }, { assignedUserId: null }]);
+  });
+  it("customer creation rejects empty optional form fields", () => {
+    expect(customerInputSchema.safeParse({ phone: "+94770000000" }).success).toBe(true);
+    expect(customerInputSchema.safeParse({ phone: "+94770000000", name: "", email: "" }).success).toBe(false);
+  });
+  it("changing spoofed X-Forwarded-For bypasses a one-request rate limit", () => {
+    const previousMode = env.NODE_ENV;
+    env.NODE_ENV = "development";
+    try {
+      const limit = createRateLimiter({ maxRequests: 1, windowMs: 60000, keyPrefix: "audit" });
+      const response = { setHeader: vi.fn() } as any;
+      const next = vi.fn();
+      const req = (ip: string) => ({ header: () => ip, ip: "127.0.0.1", socket: {} }) as any;
+      limit(req("198.51.100.1"), response, next);
+      limit(req("198.51.100.1"), response, next);
+      expect(next.mock.calls[1][0]).toMatchObject({ statusCode: 429 });
+      limit(req("198.51.100.2"), response, next);
+      expect(next.mock.calls[2]).toEqual([]);
+    } finally { env.NODE_ENV = previousMode; }
+  });
+  it("live flow enqueues a reply without consulting a suspended tenant or expired subscription", async () => {
+    const ai = new AiAssistantEngineService();
+    mocks.db.tenant.findFirst.mockResolvedValue({ status: "SUSPENDED" });
+    mocks.db.subscription.findFirst.mockResolvedValue({ status: "EXPIRED", currentPeriodEnd: new Date(0) });
+    mocks.db.conversation.findFirst.mockResolvedValue({ id: foreignId, aiEnabled: true, humanHandover: false, whatsappAccountId: "account", customer: { phone: "+94770000000" }, messages: [{ id: "incoming", direction: "INBOUND", text: "hello" }] });
+    vi.spyOn(ai as any, "ensureSettings").mockResolvedValue({ isEnabled: true, handoverKeywords: [] });
+    vi.spyOn(ChatbotService.prototype, "executePublishedFlow").mockResolvedValue({ handled: true, replies: ["hello back"], handover: false } as any);
+    const outbound = vi.spyOn(whatsAppOutboundService, "enqueueConversationText").mockResolvedValue({ queued: true } as any);
+    await ai.handleIncomingMessage({ tenantId, conversationId: foreignId, source: "whatsapp" });
+    expect(outbound).toHaveBeenCalledOnce();
+    expect(mocks.db.tenant.findFirst).not.toHaveBeenCalled();
+    expect(mocks.db.subscription.findFirst).not.toHaveBeenCalled();
+  });
+  it("inbox image input is converted to a text-only outbound request", async () => {
+    const inbox = new InboxService();
+    vi.spyOn(inbox as any, "getConversationOrThrow").mockResolvedValue({ id: foreignId, whatsappAccount: { id: "account", phoneNumberId: "real-number" } });
+    const outbound = vi.spyOn(whatsAppOutboundService, "enqueueConversationText").mockResolvedValue({ conversationId: foreignId, message: { id: "msg", createdAt: now } } as any);
+    await inbox.sendMessage(tenantId, { userId, role: "OWNER" }, foreignId, { type: "image", text: "caption", mediaUrl: "https://example.test/image.png" } as any);
+    expect(outbound).toHaveBeenCalledWith({ tenantId, conversationId: foreignId, text: "caption", origin: "AGENT" });
+  });
+});
+import { AdminPlatformService } from "./admin-platform-service.js";
+import { adminPlanInputSchema, billingUpgradeSchema, planLimitsSchema } from "@novachat/shared-types";
+describe("readiness audit: admin and billing plan compatibility", () => {
+  it("admin creates a plan with a code and limit shape the billing contract cannot consume", async () => {
+    mocks.db.plan.create.mockImplementation(async ({ data }: any) => ({ id: "custom-plan", ...data }));
+    mocks.db.auditLog.create.mockResolvedValue({});
+    const input = adminPlanInputSchema.parse({ code: "novatech-7500", name: "NovaTech", monthlyPrice: 7500, currency: "LKR", aiReplyLimit: 1000, whatsappMessageLimit: 2000 });
+    const plan = await new AdminPlatformService().createPlan(input, userId);
+    expect(plan.limits).toMatchObject({ aiResponses: 1000, monthlyMessages: 2000, seats: 1 });
+    expect(planLimitsSchema.safeParse(plan.limits).success).toBe(false);
+    expect(billingUpgradeSchema.safeParse({ planCode: plan.code, provider: "manual" }).success).toBe(false);
+  });
+});

@@ -381,6 +381,7 @@ model User {
   notes                   Note[]
   auditLogs               AuditLog[]               @relation("AuditLogActor")
   notifications           Notification[]
+  pushSubscriptions       WebPushSubscription[]
   creditTopUps            CreditTopUp[]
   usageRecords            UsageRecord[]
   paymentProofs           PaymentProof[]
@@ -406,6 +407,7 @@ model Tenant {
   status                 TenantStatus            @default(ACTIVE)
   timezone               String                  @default("UTC")
   logoUrl                String?
+  businessProfile        BusinessProfile?
   members                TenantMember[]
   subscriptions          Subscription[]
   usageMetrics           UsageMetric[]
@@ -433,6 +435,7 @@ model Tenant {
   notes                  Note[]
   productCategories      ProductCategory[]
   products               Product[]
+  stockMovements         StockMovement[]
   productImages          ProductImage[]
   orders                 Order[]
   orderItems             OrderItem[]
@@ -455,6 +458,7 @@ model Tenant {
   aiSettings             TenantAiSettings?
   aiLogs                 AiLog[]
   notifications          Notification[]
+  pushSubscriptions      WebPushSubscription[]
   invoices               Invoice[]
   payments               Payment[]
   approvedAt             DateTime?
@@ -473,6 +477,29 @@ model Tenant {
   @@index([status])
   @@index([createdAt])
   @@index([deletedAt])
+}
+
+model BusinessProfile {
+  tenantId          String   @id
+  displayName       String
+  businessType      String   @default("MIXED")
+  headline          String   @default("")
+  description       String   @default("")
+  logoUrl           String?
+  contactEmail      String?
+  address           String   @default("")
+  openingHours      String   @default("")
+  policies          String   @default("")
+  theme             String   @default("EMERALD")
+  whatsappAccountId String?
+  showStockQuantity Boolean  @default(false)
+  isPublished       Boolean  @default(false)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  whatsappAccount   WhatsAppAccount? @relation(fields: [whatsappAccountId], references: [id], onDelete: SetNull)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([whatsappAccountId])
 }
 
 model TenantMember {
@@ -869,6 +896,7 @@ model WhatsAppAccount {
   metaConnectionLogs   MetaConnectionLog[]
   webhookLogs          WhatsAppWebhookLog[]
   webSession           WhatsAppWebSession?
+  businessProfiles     BusinessProfile[]
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
   deletedAt            DateTime?
@@ -1227,6 +1255,8 @@ model Product {
   tenantId    String
   categoryId  String?
   sku         String?
+  color       String?
+  size        String?
   name        String
   description String?
   price       Decimal          @db.Decimal(12, 2)
@@ -1238,6 +1268,7 @@ model Product {
   category    ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   images      ProductImage[]
   orderItems  OrderItem[]
+  stockMovements StockMovement[]
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
   deletedAt   DateTime?
@@ -1271,6 +1302,27 @@ model ProductImage {
   @@index([deletedAt])
 }
 
+model StockMovement {
+  id             String   @id @default(uuid())
+  tenantId       String
+  productId      String
+  orderId        String?
+  orderItemId    String?
+  actorUserId    String?
+  reference      String
+  type           String
+  quantity       Int
+  balanceAfter   Int
+  reason         String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product        Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  createdAt      DateTime @default(now())
+
+  @@unique([tenantId, reference])
+  @@index([tenantId, productId, createdAt])
+  @@index([tenantId, orderId])
+}
+
 model Order {
   id                String               @id @default(uuid())
   tenantId          String
@@ -1293,6 +1345,8 @@ model Order {
   approvedAt        DateTime?
   approvedByUserId  String?
   confirmedAt       DateTime?
+  dispatchedAt      DateTime?
+  stockReviewRequired Boolean @default(false)
   tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   customer          Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
   conversation      Conversation?        @relation(fields: [conversationId], references: [id], onDelete: SetNull)
@@ -1325,6 +1379,7 @@ model OrderItem {
   name      String
   sku       String?
   quantity  Int
+  restockedQuantity Int @default(0)
   unitPrice Decimal  @db.Decimal(12, 2)
   lineTotal Decimal  @default(0) @db.Decimal(12, 2)
   tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
@@ -1783,6 +1838,7 @@ model TenantAiSettings {
   modelName          String     @default("gpt-4o-mini")
   temperature        Decimal    @default(0.2) @db.Decimal(3, 2)
   businessName       String?
+  businessCategory   String     @default("GENERAL")
   businessDescription String?
   tone               String     @default("friendly")
   supportedLanguages String[]   @default(["English"])
@@ -1832,6 +1888,41 @@ model AiLog {
   @@index([deletedAt])
 }
 
+model WebPushSubscription {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  userId             String
+  endpointHash       String   @unique
+  endpoint           String
+  p256dh             String
+  auth               String
+  enabledAt          DateTime @default(now())
+  lockedUntil        DateTime @default(now())
+  nextAttemptAt      DateTime @default(now())
+  failureCount       Int      @default(0)
+  disabledAt         DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  receipts           WebPushReceipt[]
+
+  @@index([tenantId, userId])
+  @@index([disabledAt, nextAttemptAt, lockedUntil])
+}
+
+model WebPushReceipt {
+  subscriptionId String
+  notificationId String
+  createdAt      DateTime @default(now())
+  subscription   WebPushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@id([subscriptionId, notificationId])
+  @@index([notificationId])
+  @@index([createdAt])
+}
+
 model Notification {
   id         String             @id @default(uuid())
   tenantId   String
@@ -1840,6 +1931,7 @@ model Notification {
   title      String
   body       String?
   status     NotificationStatus @default(UNREAD)
+  pushReceipts WebPushReceipt[]
   metadata   Json?
   tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   user       User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
@@ -1850,6 +1942,7 @@ model Notification {
 
   @@index([tenantId])
   @@index([tenantId, userId])
+  @@index([tenantId, userId, createdAt, id])
   @@index([tenantId, customerId])
   @@index([tenantId, status])
   @@index([status])

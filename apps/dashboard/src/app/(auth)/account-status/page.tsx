@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { CheckCircle2, Clock3, LogOut, ShieldAlert } from "lucide-react";
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@novachat/ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 
 function statusCopy(status: string | undefined) {
@@ -61,8 +61,10 @@ export default function AccountStatusPage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Workspace status</CardTitle>
-        <CardDescription>NovaChat protects tenant data until approval and subscription checks pass.</CardDescription>
+        <h1 data-slot="card-title">Workspace status</h1>
+        <CardDescription>
+          NovaChat protects tenant data until approval and subscription checks pass.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="rounded-lg border bg-card p-4">
@@ -74,7 +76,11 @@ export default function AccountStatusPage() {
                 <p className="mt-1 text-sm text-muted-foreground">{copy.body}</p>
               </div>
             </div>
-            <Badge variant={tenant?.status === "APPROVED" || tenant?.status === "ACTIVE" ? "success" : "warning"}>
+            <Badge
+              variant={
+                tenant?.status === "APPROVED" || tenant?.status === "ACTIVE" ? "success" : "warning"
+              }
+            >
               {copy.badge}
             </Badge>
           </div>
@@ -82,9 +88,16 @@ export default function AccountStatusPage() {
 
         <div className="rounded-lg border p-4 text-sm">
           <p className="font-medium">{tenant?.name ?? "No workspace selected"}</p>
-          <p className="mt-1 text-muted-foreground">{tenant?.role ?? "No role"} / {tenant?.plan ?? "free"}</p>
+          <p className="mt-1 text-muted-foreground">
+            {tenant?.role ?? "No role"} / {tenant?.plan ?? "free"}
+          </p>
         </div>
 
+        {tenant?.status === "PENDING_EMAIL_VERIFICATION" ? (
+          <a href="/verify-email" className="block text-sm underline">
+            Verify email or request a new link
+          </a>
+        ) : null}
         <div className="grid gap-2 sm:grid-cols-2">
           <Button type="button" onClick={() => void refreshSession()}>
             Refresh status

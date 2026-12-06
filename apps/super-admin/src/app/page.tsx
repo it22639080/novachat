@@ -20,7 +20,7 @@ import {
   UsersRound,
   WalletCards
 } from "lucide-react";
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton } from "@novachat/ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton, ManualSubscriptionRenewal, type ManualRenewalInput, type RenewalSubscription } from "@novachat/ui";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 
@@ -111,7 +111,7 @@ type UserRow = {
   createdAt: string;
 };
 
-type PlanRow = { id: string; code: string; name: string; priceMonthly: number; currency: string; isActive: boolean };
+type PlanRow = { id: string; code: string; name: string; monthlyPrice: number; currency: string; isActive: boolean };
 type SubscriptionRow = { id: string; tenant: { name: string; slug: string }; plan: string; status: string; currentPeriodEnd: string; cancelAtPeriodEnd: boolean };
 type BillingData = {
   invoices: Paginated<{ id: string; tenant: { name: string; slug: string }; number: string; status: string; total: number; currency: string; createdAt: string }>;
@@ -207,6 +207,14 @@ function buildTenantsPath(search: string) {
 
   return `/admin/tenants?${params.toString()}`;
 }
+
+async function loadRenewalBusinesses(search: string) {
+  const result = await apiRequest<Paginated<Tenant>>(buildTenantsPath(search));
+  return result.items;
+}
+const loadRenewalPlans = () => apiRequest<PlanRow[]>("/admin/plans");
+const loadRenewalSubscription = (tenantId: string) => apiRequest<RenewalSubscription | null>(`/admin/tenants/${tenantId}/subscription`);
+const renewSubscription = (tenantId: string, input: ManualRenewalInput) => apiRequest<RenewalSubscription>(`/admin/tenants/${tenantId}/subscription/renew`, { method: "POST", body: JSON.stringify(input) });
 
 function StatCard({ title, value, detail, icon: Icon }: { title: string; value: string; detail: string; icon: React.ComponentType<{ className?: string }> }) {
   return (
@@ -554,8 +562,13 @@ export default function SuperAdminHomePage() {
           ) : null}
 
           {!loading && active === "users" ? <SimpleTable title="Users" rows={users.map((u) => [u.email, u.name ?? "No name", u.isSuperAdmin ? "SUPER_ADMIN" : `${u.tenants.length} tenants`, formatDate(u.createdAt)])} /> : null}
-          {!loading && active === "plans" ? <SimpleTable title="Plans" rows={plans.map((p) => [p.name, p.code, money(p.priceMonthly, p.currency), p.isActive ? "Active" : "Inactive"])} /> : null}
-          {!loading && active === "subscriptions" ? <SimpleTable title="Subscriptions" rows={subscriptions.map((s) => [s.tenant.name, s.plan, s.status, formatDate(s.currentPeriodEnd)])} /> : null}
+          {!loading && active === "plans" ? <SimpleTable title="Plans" rows={plans.map((p) => [p.name, p.code, money(p.monthlyPrice, p.currency), p.isActive ? "Active" : "Inactive"])} /> : null}
+          {!loading && active === "subscriptions" ? <div className="space-y-5">
+            <ManualSubscriptionRenewal loadBusinesses={loadRenewalBusinesses} loadPlans={loadRenewalPlans} loadSubscription={loadRenewalSubscription} renew={renewSubscription} onRenewed={() => {
+              void apiRequest<Paginated<SubscriptionRow>>("/admin/subscriptions?page=1&pageSize=50").then((result) => setSubscriptions(result.items)).catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Could not refresh subscriptions."));
+            }} />
+            <SimpleTable title="Subscriptions" rows={subscriptions.map((s) => [s.tenant.name, s.plan, s.status, formatDate(s.currentPeriodEnd)])} />
+          </div> : null}
           {!loading && active === "billing" && billing ? <BillingSection billing={billing} /> : null}
           {!loading && active === "usage" ? <SimpleTable title="Usage overview" rows={usage.map((u) => [u.tenant.name, `${formatNumber(u.aiRepliesUsedThisMonth)} AI`, `${formatNumber(u.whatsappMessagesUsedThisMonth)} WhatsApp`, `${u.storageMb} MB`, `${u.campaignRecipients} campaign recipients`])} /> : null}
           {!loading && active === "audit" ? <SimpleTable title="Audit logs" rows={auditLogs.map((log) => [log.tenant?.name ?? "Platform", log.actor?.email ?? "System", log.action, log.entityType, formatDate(log.createdAt)])} /> : null}

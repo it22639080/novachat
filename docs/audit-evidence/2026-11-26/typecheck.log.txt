@@ -1,0 +1,13 @@
+Scope: 7 of 8 workspace projects
+packages/database typecheck$ tsc -p tsconfig.json --noEmit
+packages/shared-types typecheck$ tsc -p tsconfig.json --noEmit
+packages/ui typecheck$ tsc -p tsconfig.json --noEmit
+packages/ui typecheck: Done
+packages/database typecheck: Done
+packages/shared-types typecheck: Done
+apps/api typecheck$ tsc -p tsconfig.json --noEmit
+apps/dashboard typecheck$ tsc -p tsconfig.json --noEmit
+apps/super-admin typecheck$ tsc -p tsconfig.json --noEmit
+apps/super-admin typecheck: Done
+apps/dashboard typecheck: Done
+apps/api typecheck: Done

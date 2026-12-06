@@ -2,6 +2,9 @@ import { prisma } from "@novachat/database";
 import { env } from "./config/env.js";
 import { logger } from "./infrastructure/logger/logger.js";
 import { startCampaignWorker } from "./infrastructure/queue/campaign-worker.js";
+import { scheduleAppointmentReminderScan, startAppointmentReminderWorker } from "./infrastructure/queue/appointment-reminder-worker.js";
+import { startAuthEmailWorker } from "./infrastructure/queue/auth-email-worker.js";
+import { scheduleWebPushScan, startWebPushWorker } from "./infrastructure/queue/web-push-worker.js";
 import { requeuePendingKnowledgeDocuments, startKnowledgeWorker } from "./infrastructure/queue/knowledge-worker.js";
 import { closeQueues } from "./infrastructure/queue/queue.js";
 import { scheduleUsageJobs, startUsageWorker } from "./infrastructure/queue/usage-worker.js";
@@ -17,6 +20,9 @@ async function bootstrapWorker() {
     startKnowledgeWorker(),
     startUsageWorker(),
     startCampaignWorker(),
+    startAuthEmailWorker(),
+    startWebPushWorker(),
+    startAppointmentReminderWorker(),
   ];
   if (env.ENABLE_EXPERIMENTAL_WHATSAPP_WEB) {
     logger.info("WhatsApp Web outbound queue is owned by the API process while experimental sessions are enabled");
@@ -54,6 +60,8 @@ async function bootstrapWorker() {
   });
 
   await scheduleUsageJobs();
+  await scheduleAppointmentReminderScan();
+  await scheduleWebPushScan();
   await requeuePendingKnowledgeDocuments();
   if (!env.ENABLE_EXPERIMENTAL_WHATSAPP_WEB) {
     await whatsAppWebSessionManager.restoreEligibleSessions();

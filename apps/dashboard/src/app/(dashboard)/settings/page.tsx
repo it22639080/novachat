@@ -227,7 +227,9 @@ function loadFacebookSdk() {
 }
 
 export default function SettingsPage() {
-  const { activeTenant } = useAuth();
+  const { activeTenant, user, hasRole, hasPermission } = useAuth();
+  const canManageSettings = Boolean(user?.isSuperAdmin || (hasRole(["OWNER", "ADMIN"]) && hasPermission("tenant.manage")));
+  const canSendTest = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("conversations.reply")));
   const tenantOptions = activeTenant?.id ? { tenantId: activeTenant.id } : {};
   const [activeTab, setActiveTab] = React.useState<"automatic" | "experimental" | "manual">("automatic");
   const [accounts, setAccounts] = React.useState<WhatsAppAccount[]>([]);
@@ -405,6 +407,7 @@ export default function SettingsPage() {
   }, [webQrExpiresAt]);
 
   async function connectAutomatically() {
+    if (!canManageSettings) return;
     if (!activeTenant?.id) {
       setError("Tenant/business not selected. Please select or create a business first.");
       return;
@@ -540,6 +543,7 @@ export default function SettingsPage() {
   }
 
   async function connectExperimentalWeb() {
+    if (!canManageSettings) return;
     if (!activeTenant?.id) {
       setError("Tenant/business not selected. Please select or create a business first.");
       return;
@@ -572,6 +576,7 @@ export default function SettingsPage() {
   }
 
   async function reconnectExperimentalWeb() {
+    if (!canManageSettings) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -586,6 +591,7 @@ export default function SettingsPage() {
   }
 
   async function disconnectExperimentalWeb(deleteSession = false) {
+    if (!canManageSettings) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -608,6 +614,7 @@ export default function SettingsPage() {
   }
 
   async function saveAccount() {
+    if (!canManageSettings) return;
     if (!activeTenant?.id) {
       setError("Tenant/business not selected. Please select or create a business first.");
       return;
@@ -639,6 +646,7 @@ export default function SettingsPage() {
   }
 
   async function sendTestMessage() {
+    if (!canSendTest) return;
     const accountId = selectedAccount?.id;
     if (!accountId) {
       setError("Connect a WhatsApp account before sending a test message.");
@@ -666,6 +674,7 @@ export default function SettingsPage() {
   }
 
   async function runHealthCheck() {
+    if (!canManageSettings) return;
     const accountId = selectedAccount?.id;
     if (!accountId) return;
 
@@ -684,6 +693,7 @@ export default function SettingsPage() {
   }
 
   async function disconnectAccount() {
+    if (!canManageSettings) return;
     const accountId = selectedAccount?.id;
     if (!accountId) return;
 
@@ -720,6 +730,7 @@ export default function SettingsPage() {
         }
       />
 
+      {!canManageSettings ? <p className="text-sm text-muted-foreground">Only workspace owners and administrators with settings permission can change WhatsApp connections.</p> : null}
       {error ? <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">{error}</div> : null}
       {notice ? <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">{notice}</div> : null}
 
@@ -765,7 +776,7 @@ export default function SettingsPage() {
                       </p>
                     ) : null}
                   </div>
-                  <Button type="button" onClick={connectAutomatically} disabled={submitting || loading || !metaConfig?.embeddedSignupEnabled}>
+                  <Button type="button" onClick={connectAutomatically} disabled={!canManageSettings || submitting || loading || !metaConfig?.embeddedSignupEnabled}>
                     <Link2 className="h-4 w-4" aria-hidden="true" />
                     Connect WhatsApp
                   </Button>
@@ -784,11 +795,11 @@ export default function SettingsPage() {
                     <StatusBadge tone={metaStatus.account.status === "CONNECTED" ? "success" : "warning"}>{metaStatus.account.status}</StatusBadge>
                   </div>
                   <div className="mt-4 flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" onClick={runHealthCheck} disabled={submitting}>
+                    <Button type="button" variant="outline" onClick={runHealthCheck} disabled={submitting || !canManageSettings}>
                       <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                       Health check
                     </Button>
-                    <Button type="button" variant="outline" onClick={disconnectAccount} disabled={submitting}>
+                    <Button type="button" variant="outline" onClick={disconnectAccount} disabled={submitting || !canManageSettings}>
                       <Unlink className="h-4 w-4" aria-hidden="true" />
                       Disconnect
                     </Button>
@@ -826,6 +837,7 @@ export default function SettingsPage() {
                 <input
                   type="checkbox"
                   checked={webAcknowledged}
+                  disabled={!canManageSettings || submitting}
                   onChange={(event) => setWebAcknowledged(event.target.checked)}
                   className="mt-1 h-4 w-4"
                 />
@@ -840,14 +852,14 @@ export default function SettingsPage() {
                     <p className="font-medium">Linked Devices QR session</p>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {webStatus?.enabled
-                        ? "Ready to create a real QR from the backend session manager."
+                        ? "Scan once to link your account. Saved sessions reconnect automatically while your server is running."
                         : "Disabled. Set ENABLE_EXPERIMENTAL_WHATSAPP_WEB=true on the API."}
                     </p>
                   </div>
                   <Button
                     type="button"
                     onClick={connectExperimentalWeb}
-                    disabled={submitting || loading || !webStatus?.enabled || !webAcknowledged}
+                    disabled={!canManageSettings || submitting || loading || !webStatus?.enabled || !webAcknowledged}
                   >
                     <QrCode className="h-4 w-4" aria-hidden="true" />
                     Connect WhatsApp
@@ -892,6 +904,11 @@ export default function SettingsPage() {
                       <p className="mt-1 text-sm text-muted-foreground">
                         Last heartbeat: {webStatus.session.lastHeartbeatAt ? new Date(webStatus.session.lastHeartbeatAt).toLocaleString() : "Not yet"}
                       </p>
+                      <p className="mt-2 text-sm text-muted-foreground">
+                        {webStatus.session.explicitDisconnect
+                          ? "Automatic reconnect is paused. Choose Reconnect to resume; an expired or logged-out session needs a new QR scan."
+                          : "Temporary network interruptions reconnect automatically. You can close this page; keep your server running to receive messages."}
+                      </p>
                       {webStatus.session.failureReason ? (
                         <p className="mt-1 text-sm text-rose-600 dark:text-rose-300">{webStatus.session.failureReason}</p>
                       ) : null}
@@ -899,15 +916,15 @@ export default function SettingsPage() {
                     <StatusBadge tone={webStatus.session.status === "CONNECTED" ? "success" : "warning"}>{webStatus.session.status}</StatusBadge>
                   </div>
                   <div className="mt-4 flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" onClick={reconnectExperimentalWeb} disabled={submitting}>
+                    <Button type="button" variant="outline" onClick={reconnectExperimentalWeb} disabled={submitting || !canManageSettings}>
                       <RefreshCw className="h-4 w-4" aria-hidden="true" />
                       Reconnect
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => void disconnectExperimentalWeb(false)} disabled={submitting}>
+                    <Button type="button" variant="outline" onClick={() => void disconnectExperimentalWeb(false)} disabled={submitting || !canManageSettings}>
                       <Unlink className="h-4 w-4" aria-hidden="true" />
                       Disconnect
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => void disconnectExperimentalWeb(true)} disabled={submitting}>
+                    <Button type="button" variant="outline" onClick={() => void disconnectExperimentalWeb(true)} disabled={submitting || !canManageSettings}>
                       <LogOut className="h-4 w-4" aria-hidden="true" />
                       Logout and Delete Session
                     </Button>
@@ -948,14 +965,14 @@ export default function SettingsPage() {
               <CardDescription>Advanced fallback for teams that already have Phone Number ID, WABA ID, and a Meta access token.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 md:grid-cols-2">
-              <ManualInput label="Business Account ID" value={businessAccountId} onChange={setBusinessAccountId} />
-              <ManualInput label="Phone Number ID" value={phoneNumberId} onChange={setPhoneNumberId} />
-              <ManualInput label="Display Phone Number" value={displayPhoneNumber} onChange={setDisplayPhoneNumber} />
-              <ManualInput label="Display Name" value={displayName} onChange={setDisplayName} />
-              <ManualInput label="Access Token" value={accessToken} onChange={setAccessToken} type="password" wide />
-              <ManualInput label="Webhook Verify Token" value={webhookVerifyToken} onChange={setWebhookVerifyToken} wide />
+              <ManualInput disabled={!canManageSettings} label="Business Account ID" value={businessAccountId} onChange={setBusinessAccountId} />
+              <ManualInput disabled={!canManageSettings} label="Phone Number ID" value={phoneNumberId} onChange={setPhoneNumberId} />
+              <ManualInput disabled={!canManageSettings} label="Display Phone Number" value={displayPhoneNumber} onChange={setDisplayPhoneNumber} />
+              <ManualInput disabled={!canManageSettings} label="Display Name" value={displayName} onChange={setDisplayName} />
+              <ManualInput disabled={!canManageSettings} label="Access Token" value={accessToken} onChange={setAccessToken} type="password" wide />
+              <ManualInput disabled={!canManageSettings} label="Webhook Verify Token" value={webhookVerifyToken} onChange={setWebhookVerifyToken} wide />
               <div className="md:col-span-2">
-                <Button type="button" onClick={saveAccount} disabled={submitting}>
+                <Button type="button" onClick={saveAccount} disabled={submitting || !canManageSettings}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Save account
                 </Button>
@@ -986,7 +1003,7 @@ export default function SettingsPage() {
 
       <div className="grid gap-4 xl:grid-cols-[1fr_420px]">
         <ConnectedAccounts accounts={accounts} selectedAccountId={selectedAccount?.id} onSelect={setSelectedAccountId} />
-        <TestSendCard testPhone={testPhone} setTestPhone={setTestPhone} testMessage={testMessage} setTestMessage={setTestMessage} sendTestMessage={sendTestMessage} submitting={submitting} />
+        <TestSendCard testPhone={testPhone} setTestPhone={setTestPhone} testMessage={testMessage} setTestMessage={setTestMessage} sendTestMessage={sendTestMessage} submitting={submitting || !canSendTest} />
       </div>
 
       <Card>
@@ -1048,11 +1065,11 @@ export default function SettingsPage() {
   );
 }
 
-function ManualInput({ label, value, onChange, type = "text", wide = false }: { label: string; value: string; onChange: (value: string) => void; type?: string; wide?: boolean }) {
+function ManualInput({ label, value, onChange, type = "text", wide = false, disabled = false }: { label: string; value: string; onChange: (value: string) => void; type?: string; wide?: boolean; disabled?: boolean }) {
   return (
     <label className={`block text-sm ${wide ? "md:col-span-2" : ""}`}>
       <span className="font-medium">{label}</span>
-      <input type={type} value={value} onChange={(event) => onChange(event.target.value)} className="mt-2 h-10 w-full rounded-lg border bg-background px-3 outline-none focus:ring-2 focus:ring-ring/20" />
+      <input disabled={disabled} type={type} value={value} onChange={(event) => onChange(event.target.value)} className="mt-2 h-10 w-full rounded-lg border bg-background px-3 outline-none focus:ring-2 focus:ring-ring/20" />
     </label>
   );
 }

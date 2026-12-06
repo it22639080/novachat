@@ -1,8 +1,12 @@
 import { whatsAppWebSessionManager } from "../../infrastructure/whatsapp-web/whatsapp-web-session-manager.js";
-import type { ProviderConnectionStatus, ProviderSendResult, WhatsAppProvider } from "./whatsapp-provider.js";
+import type { MediaSendInput, ProviderConnectionStatus, ProviderSendResult, WhatsAppProvider } from "./whatsapp-provider.js";
 
 export class WhatsAppWebExperimentalProvider implements WhatsAppProvider {
   readonly providerType = "WHATSAPP_WEB_EXPERIMENTAL" as const;
+
+  async sendMedia(input: MediaSendInput): Promise<ProviderSendResult> {
+    return whatsAppWebSessionManager.sendText(input);
+  }
 
   async connect(input: { tenantId: string; connectionId: string; userId?: string }) {
     await whatsAppWebSessionManager.connect(input);

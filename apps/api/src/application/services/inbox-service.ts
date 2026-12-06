@@ -5,6 +5,7 @@ import type {
   InboxConversationQuery,
   InboxCreateNoteInput,
   InboxSendMessageInput,
+  InboxThreadQuery,
   InboxTagInput,
   PlatformRole
 } from "@novachat/shared-types";
@@ -108,6 +109,7 @@ function mapConversation(conversation: {
   }>;
   _count?: {
     notes: number;
+    messages?: number;
   };
 }) {
   const lastMessage = conversation.messages[0] ? mapMessage(conversation.messages[0]) : null;
@@ -125,7 +127,7 @@ function mapConversation(conversation: {
     createdAt: conversation.createdAt.toISOString(),
     updatedAt: conversation.updatedAt.toISOString(),
     noteCount: conversation._count?.notes ?? 0,
-    unreadCount: conversation.messages.filter(
+    unreadCount: conversation._count?.messages ?? conversation.messages.filter(
       (message) => message.direction === "INBOUND" && message.status === "RECEIVED"
     ).length,
     lastMessage,
@@ -185,7 +187,7 @@ export class InboxService {
             }
           }
         : {}),
-      ...agentVisibilityWhere(actor)
+      AND: [agentVisibilityWhere(actor)]
     };
 
     const orderBy =
@@ -197,7 +199,7 @@ export class InboxService {
       prisma.conversation.findMany({
         where,
         include: conversationListInclude(),
-        orderBy,
+        orderBy: [orderBy, { id: query.sortDirection }],
         skip: pagination.skip,
         take: pagination.take
       }),
@@ -214,23 +216,29 @@ export class InboxService {
     return this.listConversations(tenantId, actor, query);
   }
 
-  async getThread(tenantId: string, actor: Actor, conversationId: string) {
+  async getThread(tenantId: string, actor: Actor, conversationId: string, query: InboxThreadQuery = { limit: 50 }) {
     const conversation = await this.getConversationOrThrow(tenantId, actor, conversationId);
+    const base = { tenantId, conversationId, deletedAt: null };
+    const anchor = query.before ? await prisma.message.findFirst({ where: { ...base, id: query.before }, select: { id: true, createdAt: true } }) : null;
+    const noteAnchor = query.notesBefore ? await prisma.note.findFirst({ where: { ...base, id: query.notesBefore }, select: { id: true, createdAt: true } }) : null;
+    if (query.before && !anchor || query.notesBefore && !noteAnchor) throw notFound("History cursor not found in this conversation");
+    const before = (item: { id: string; createdAt: Date } | null) => item ? { OR: [{ createdAt: { lt: item.createdAt } }, { createdAt: item.createdAt, id: { lt: item.id } }] } : {};
     const messages = await prisma.message.findMany({
       where: {
         tenantId,
         conversationId,
-        deletedAt: null
+        deletedAt: null,
+        ...before(anchor)
       },
-      orderBy: {
-        createdAt: "asc"
-      }
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: query.limit + 1
     });
     const notes = await prisma.note.findMany({
       where: {
         tenantId,
         conversationId,
-        deletedAt: null
+        deletedAt: null,
+        ...before(noteAnchor)
       },
       include: {
         author: {
@@ -241,15 +249,16 @@ export class InboxService {
           }
         }
       },
-      orderBy: {
-        createdAt: "desc"
-      }
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: query.limit + 1
     });
 
     return {
       conversation: mapConversation(conversation),
-      messages: messages.map(mapMessage),
-      notes: notes.map((note) => ({
+      messages: messages.slice(0, query.limit).reverse().map(mapMessage),
+      messagePagination: { hasMore: messages.length > query.limit, before: messages.slice(0, query.limit).at(-1)?.id ?? null },
+      notePagination: { hasMore: notes.length > query.limit, before: notes.slice(0, query.limit).at(-1)?.id ?? null },
+      notes: notes.slice(0, query.limit).map((note) => ({
         id: note.id,
         body: note.body,
         author: note.author,
@@ -272,10 +281,11 @@ export class InboxService {
         : "whatsapp";
 
     if (source === "whatsapp" && conversation.whatsappAccount?.id) {
-      const queued = await whatsAppOutboundService.enqueueConversationText({
+      const queued = await whatsAppOutboundService.enqueueConversationMessage({
         tenantId,
         conversationId,
         text: input.text,
+        ...(input.type !== "text" && input.mediaUrl ? { media: { type: input.type, url: input.mediaUrl } } : {}),
         origin: "AGENT"
       });
 
@@ -600,7 +610,8 @@ function conversationListInclude() {
     },
     _count: {
       select: {
-        notes: true
+        notes: { where: { deletedAt: null } },
+        messages: { where: { deletedAt: null, direction: "INBOUND" as const, status: "RECEIVED" as const } }
       }
     }
   };

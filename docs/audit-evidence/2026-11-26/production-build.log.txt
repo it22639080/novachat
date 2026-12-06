@@ -1,0 +1,106 @@
+
+> novachat-ai@0.1.0 build C:\Users\MSI\AppData\Local\Temp\novachat-readiness-4cbbff37
+> pnpm -r build
+
+Scope: 7 of 8 workspace projects
+packages/database build$ tsc -p tsconfig.json
+packages/shared-types build$ tsc -p tsconfig.json
+packages/ui build$ tsc -p tsconfig.json
+packages/ui build: Done
+apps/super-admin build$ next build
+packages/database build: Done
+packages/shared-types build: Done
+apps/api build$ tsc -p tsconfig.json
+apps/dashboard build$ next build
+apps/super-admin build:    ▲ Next.js 15.5.21
+apps/super-admin build:    Creating an optimized production build ...
+apps/dashboard build:    ▲ Next.js 15.5.21
+apps/dashboard build:    Creating an optimized production build ...
+apps/dashboard build: <w> [webpack.cache.PackFileCacheStrategy] Caching failed for pack: Error: Unable to snapshot resolve dependencies
+apps/dashboard build: <w> [webpack.cache.PackFileCacheStrategy] Caching failed for pack: Error: Unable to snapshot resolve dependencies
+apps/api build: Done
+apps/super-admin build:  ✓ Compiled successfully in 13.3s
+apps/super-admin build:    Linting and checking validity of types ...
+apps/super-admin build:  ⚠ The Next.js plugin was not detected in your ESLint configuration. See https://nextjs.org/docs/app/api-reference/config/eslint#migrating-existing-config
+apps/dashboard build: <w> [webpack.cache.PackFileCacheStrategy] Caching failed for pack: Error: Unable to snapshot resolve dependencies
+apps/dashboard build:  ✓ Compiled successfully in 21.8s
+apps/dashboard build:    Linting and checking validity of types ...
+apps/super-admin build:    Collecting page data ...
+apps/dashboard build:  ⚠ The Next.js plugin was not detected in your ESLint configuration. See https://nextjs.org/docs/app/api-reference/config/eslint#migrating-existing-config
+apps/super-admin build:    Generating static pages (0/4) ...
+apps/super-admin build:    Generating static pages (1/4) 
+apps/super-admin build:    Generating static pages (2/4) 
+apps/super-admin build:    Generating static pages (3/4) 
+apps/super-admin build:  ✓ Generating static pages (4/4)
+apps/super-admin build:    Finalizing page optimization ...
+apps/super-admin build:    Collecting build traces ...
+apps/super-admin build: Route (app)                                 Size  First Load JS
+apps/super-admin build: ┌ ○ /                                      53 kB         155 kB
+apps/super-admin build: └ ○ /_not-found                            997 B         103 kB
+apps/super-admin build: + First Load JS shared by all             102 kB
+apps/super-admin build:   ├ chunks/449ff476-13c3cb52563650bb.js  54.2 kB
+apps/super-admin build:   ├ chunks/839-4f5732d8650c1acc.js       45.5 kB
+apps/super-admin build:   └ other shared chunks (total)          1.96 kB
+apps/super-admin build: ○  (Static)  prerendered as static content
+apps/super-admin build: Done
+apps/dashboard build:    Collecting page data ...
+apps/dashboard build:    Generating static pages (0/46) ...
+apps/dashboard build:    Generating static pages (11/46) 
+apps/dashboard build:    Generating static pages (22/46) 
+apps/dashboard build:    Generating static pages (34/46) 
+apps/dashboard build:  ✓ Generating static pages (46/46)
+apps/dashboard build:    Finalizing page optimization ...
+apps/dashboard build:    Collecting build traces ...
+apps/dashboard build: Route (app)                                 Size  First Load JS
+apps/dashboard build: ┌ ○ /                                      147 B         103 kB
+apps/dashboard build: ├ ○ /_not-found                             1 kB         104 kB
+apps/dashboard build: ├ ○ /account-status                      4.73 kB         117 kB
+apps/dashboard build: ├ ○ /admin                               3.98 kB         116 kB
+apps/dashboard build: ├ ○ /admin/approvals                       129 B         118 kB
+apps/dashboard build: ├ ○ /admin/audit-logs                      129 B         118 kB
+apps/dashboard build: ├ ○ /admin/invoices                        129 B         118 kB
+apps/dashboard build: ├ ○ /admin/notifications                   128 B         118 kB
+apps/dashboard build: ├ ○ /admin/payments                        129 B         118 kB
+apps/dashboard build: ├ ○ /admin/plans                           128 B         118 kB
+apps/dashboard build: ├ ○ /admin/subscriptions                   129 B         118 kB
+apps/dashboard build: ├ ○ /admin/system-health                   129 B         116 kB
+apps/dashboard build: ├ ○ /admin/usage                           129 B         118 kB
+apps/dashboard build: ├ ○ /admin/users                           129 B         118 kB
+apps/dashboard build: ├ ƒ /admin/users/[id]                      128 B         116 kB
+apps/dashboard build: ├ ○ /ai-agents                           5.13 kB         157 kB
+apps/dashboard build: ├ ○ /ai-assistant                        3.52 kB         159 kB
+apps/dashboard build: ├ ○ /analytics                           17.3 kB         233 kB
+apps/dashboard build: ├ ○ /appointments                        27.6 kB         176 kB
+apps/dashboard build: ├ ○ /billing                             7.45 kB         156 kB
+apps/dashboard build: ├ ○ /campaigns                           7.96 kB         156 kB
+apps/dashboard build: ├ ○ /chatbot-builder                     65.8 kB         214 kB
+apps/dashboard build: ├ ○ /chatbots                              147 B         103 kB
+apps/dashboard build: ├ ○ /contacts                              147 B         103 kB
+apps/dashboard build: ├ ○ /conversations                         147 B         103 kB
+apps/dashboard build: ├ ○ /crm                                   147 B         103 kB
+apps/dashboard build: ├ ○ /customers                           5.66 kB         154 kB
+apps/dashboard build: ├ ○ /dashboard                           1.68 kB         218 kB
+apps/dashboard build: ├ ○ /forgot-password                     2.53 kB         118 kB
+apps/dashboard build: ├ ○ /icon.svg                                0 B            0 B
+apps/dashboard build: ├ ○ /inbox                                9.7 kB         171 kB
+apps/dashboard build: ├ ○ /knowledge-base                      6.36 kB         155 kB
+apps/dashboard build: ├ ○ /leads                               6.35 kB         155 kB
+apps/dashboard build: ├ ○ /login                               3.54 kB         119 kB
+apps/dashboard build: ├ ○ /orders                              6.56 kB         155 kB
+apps/dashboard build: ├ ○ /products                            6.41 kB         155 kB
+apps/dashboard build: ├ ○ /register                            3.78 kB         119 kB
+apps/dashboard build: ├ ○ /reset-password                      2.59 kB         118 kB
+apps/dashboard build: ├ ○ /select-tenant                        3.9 kB         116 kB
+apps/dashboard build: ├ ○ /settings                            17.5 kB         179 kB
+apps/dashboard build: ├ ○ /simulator                           6.89 kB         119 kB
+apps/dashboard build: ├ ○ /team                                2.27 kB         115 kB
+apps/dashboard build: ├ ○ /usage                               5.95 kB         258 kB
+apps/dashboard build: ├ ○ /verify-email                        4.15 kB         120 kB
+apps/dashboard build: └ ○ /workflows                             147 B         103 kB
+apps/dashboard build: + First Load JS shared by all             103 kB
+apps/dashboard build:   ├ chunks/1839-a231441e9df71e8f.js      46.4 kB
+apps/dashboard build:   ├ chunks/449ff476-a5615686357dcc84.js  54.2 kB
+apps/dashboard build:   └ other shared chunks (total)          2.06 kB
+apps/dashboard build: ○  (Static)   prerendered as static content
+apps/dashboard build: ƒ  (Dynamic)  server-rendered on demand
+apps/dashboard build: Done

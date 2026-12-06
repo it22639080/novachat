@@ -1,9 +1,12 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
+import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   Bot,
+  ArrowLeft,
   CalendarDays,
   CheckCheck,
   Circle,
@@ -11,7 +14,6 @@ import {
   FileUp,
   Inbox,
   MessageCircle,
-  MoreHorizontal,
   Paperclip,
   Plus,
   RefreshCw,
@@ -29,6 +31,8 @@ import { Badge, Button, cn, Skeleton } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { API_ORIGIN, apiClient } from "@/lib/api-client";
+import { clearSentDraft, emptyInboxDraft, mergeHistory, type InboxDraft } from "@/lib/inbox-history";
+import { inboxSendMessageSchema } from "@novachat/shared-types";
 
 type InboxTag = {
   id: string;
@@ -86,6 +90,8 @@ type InboxConversation = {
 };
 
 type ThreadResponse = {
+  messagePagination: { hasMore: boolean; before: string | null };
+  notePagination: { hasMore: boolean; before: string | null };
   conversation: InboxConversation;
   messages: InboxMessage[];
   notes: Array<{
@@ -192,8 +198,27 @@ function outboundDeliveryClassName(message: InboxMessage) {
 
 export default function InboxPage() {
   const { activeTenant } = useAuth();
+  return <TenantInbox key={activeTenant?.id ?? "no-tenant"} />;
+}
+function TenantInbox() {
+  const { activeTenant, user, hasPermission } = useAuth();
+  const canReply = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("conversations.reply")));
+  const canManageOrders = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("commerce.manage")));
   const [conversations, setConversations] = React.useState<InboxConversation[]>([]);
+  const [page, setPage] = React.useState(1);
+  const [pagination, setPagination] = React.useState({ total: 0, totalPages: 1 });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [mobileView, setMobileView] = React.useState<"list" | "thread">("list");
+  const backToListButton = React.useRef<HTMLButtonElement>(null);
+  const selectedListButton = React.useRef<HTMLButtonElement>(null);
+  const previousMobileView = React.useRef(mobileView);
+  React.useEffect(() => {
+    if (previousMobileView.current === mobileView) return;
+    previousMobileView.current = mobileView;
+    if (window.matchMedia("(max-width: 1279px)").matches) {
+      (mobileView === "thread" ? backToListButton : selectedListButton).current?.focus();
+    }
+  }, [mobileView]);
   const [thread, setThread] = React.useState<ThreadResponse | null>(null);
   const [assignees, setAssignees] = React.useState<Assignee[]>([]);
   const [loadingConversations, setLoadingConversations] = React.useState(true);
@@ -202,7 +227,20 @@ export default function InboxPage() {
   const [statusFilter, setStatusFilter] = React.useState<string>("OPEN");
   const [unreadOnly, setUnreadOnly] = React.useState(false);
   const [composerMode, setComposerMode] = React.useState<"reply" | "note">("reply");
-  const [messageText, setMessageText] = React.useState("");
+  const [drafts, setDrafts] = React.useState<Record<string, InboxDraft>>({});
+  const draft = drafts[selectedId ?? ""] ?? emptyInboxDraft;
+  const messageText = draft.text;
+  function updateDraft(change: Partial<InboxDraft>) {
+    if (selectedId) setDrafts(current => ({ ...current, [selectedId]: { ...(current[selectedId] ?? emptyInboxDraft), ...change } }));
+  }
+  const setMessageText = (text: string) => updateDraft({ text });
+  const [sending, setSending] = React.useState(false);
+  const sendingRef = React.useRef(false);
+  const [composerError, setComposerError] = React.useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = React.useState(false);
+  const listRequest = React.useRef<AbortController | null>(null);
+  const threadRequest = React.useRef<AbortController | null>(null);
+  const historyRequest = React.useRef<AbortController | null>(null);
   const [tagName, setTagName] = React.useState("");
   const [aiEnabled, setAiEnabled] = React.useState(true);
   const [handover, setHandover] = React.useState(false);
@@ -213,9 +251,12 @@ export default function InboxPage() {
   const selectedIdRef = React.useRef<string | null>(null);
 
   const loadConversations = React.useCallback(async () => {
+    if (!activeTenant?.id) return;
+    listRequest.current?.abort();
+    const controller = new AbortController(); listRequest.current = controller;
     setLoadingConversations(true);
     const params = new URLSearchParams({
-      page: "1",
+      page: String(page),
       pageSize: "30",
       sortBy: "lastMessageAt",
       sortDirection: "desc"
@@ -235,35 +276,64 @@ export default function InboxPage() {
 
     try {
       const result = await apiClient.get<PaginatedResult<InboxConversation>>(
-        `/inbox/conversations?${params.toString()}`
+        `/inbox/conversations?${params.toString()}`, { tenantId: activeTenant.id, signal: controller.signal }
       );
+      setPagination(result.pagination);
+      if (result.pagination.totalPages > 0 && page > result.pagination.totalPages) setPage(result.pagination.totalPages);
       setApiError(null);
       setConversations(result.items);
       setSelectedId((current) => current ?? result.items[0]?.id ?? null);
-    } catch {
-      setApiError("API is offline. Start the backend on port 4000, then refresh the inbox.");
+    } catch (error) {
+      if (!controller.signal.aborted) setApiError(error instanceof Error ? error.message : "Could not load conversations.");
     } finally {
-      setLoadingConversations(false);
+      if (!controller.signal.aborted) setLoadingConversations(false);
     }
-  }, [query, statusFilter, unreadOnly]);
+  }, [query, statusFilter, unreadOnly, page, activeTenant?.id]);
 
   const loadThread = React.useCallback(async (conversationId: string) => {
+    if (!activeTenant?.id) return;
+    threadRequest.current?.abort();
+    const controller = new AbortController(); threadRequest.current = controller;
     setLoadingThread(true);
     try {
       const result = await apiClient.get<ThreadResponse>(
-        `/inbox/conversations/${conversationId}/messages`
+        `/inbox/conversations/${conversationId}/messages`, { tenantId: activeTenant.id, signal: controller.signal }
       );
+      if (selectedIdRef.current !== conversationId) return;
       setApiError(null);
-      setThread(result);
-      if (result.conversation.unreadCount > 0) {
+      setThread(current => current?.conversation.id === conversationId ? {
+        ...result, messages: mergeHistory(current.messages, result.messages), notes: mergeHistory(current.notes, result.notes).reverse(),
+        messagePagination: current.messages.length && current.messages[0]?.id !== result.messages[0]?.id ? current.messagePagination : result.messagePagination,
+        notePagination: current.notes.length > result.notes.length ? current.notePagination : result.notePagination
+      } : result);
+      if (canReply && result.conversation.unreadCount > 0) {
         void apiClient.post(`/inbox/conversations/${conversationId}/read`).catch(() => undefined);
       }
-    } catch {
-      setApiError("Could not load this conversation. Check that the API is running on port 4000.");
+    } catch (error) {
+      if (!controller.signal.aborted && selectedIdRef.current === conversationId) setApiError(error instanceof Error ? error.message : "Could not load this conversation.");
     } finally {
-      setLoadingThread(false);
+      if (!controller.signal.aborted) setLoadingThread(false);
     }
-  }, []);
+  }, [canReply, activeTenant?.id]);
+
+  async function loadOlder(kind: "messages" | "notes") {
+    if (!selectedId || !thread || loadingOlder || !activeTenant?.id) return;
+    const cursor = kind === "messages" ? thread.messagePagination : thread.notePagination;
+    if (!cursor.hasMore || !cursor.before) return;
+    const id = selectedId;
+    const controller = new AbortController(); historyRequest.current = controller;
+    setLoadingOlder(true);
+    try {
+      const result = await apiClient.get<ThreadResponse>(`/inbox/conversations/${id}/messages?${kind === "messages" ? "before" : "notesBefore"}=${cursor.before}`, { tenantId: activeTenant.id, signal: controller.signal });
+      if (selectedIdRef.current !== id) return;
+      setThread(current => !current || current.conversation.id !== id ? current : kind === "messages" ? {
+        ...current, messages: mergeHistory(result.messages, current.messages), messagePagination: result.messagePagination
+      } : { ...current, notes: mergeHistory(result.notes, current.notes).reverse(), notePagination: result.notePagination });
+    } catch (error) { if (!controller.signal.aborted) setApiError(error instanceof Error ? error.message : "Could not load earlier history."); }
+    finally { if (!controller.signal.aborted) setLoadingOlder(false); }
+  }
+
+  React.useEffect(() => () => { listRequest.current?.abort(); threadRequest.current?.abort(); historyRequest.current?.abort(); }, []);
 
   React.useEffect(() => {
     void loadConversations();
@@ -280,6 +350,8 @@ export default function InboxPage() {
 
   React.useEffect(() => {
     selectedIdRef.current = selectedId;
+    historyRequest.current?.abort(); setLoadingOlder(false); setComposerError(null);
+    setThread(current => current?.conversation.id === selectedId ? current : null);
 
     if (selectedId) {
       void loadThread(selectedId);
@@ -288,7 +360,7 @@ export default function InboxPage() {
     }
   }, [loadThread, selectedId]);
 
-  const selectedConversation = thread?.conversation ?? conversations.find((item) => item.id === selectedId);
+  const selectedConversation = (thread?.conversation.id === selectedId ? thread.conversation : undefined) ?? conversations.find((item) => item.id === selectedId);
 
   const loadCustomerOrders = React.useCallback(async (conversation: InboxConversation) => {
     if (!activeTenant?.id) {
@@ -376,27 +448,32 @@ export default function InboxPage() {
   }, [activeTenant, loadConversations, loadThread]);
 
   async function sendComposer() {
-    if (!selectedId || !messageText.trim()) {
-      return;
-    }
-
-    const body = messageText.trim();
-    setMessageText("");
-
-    if (composerMode === "note") {
-      await apiClient.post(`/inbox/conversations/${selectedId}/notes`, { body });
-    } else {
-      await apiClient.post(`/inbox/conversations/${selectedId}/messages`, {
-        text: body,
-        type: "text"
+    if (!canReply || !selectedId || !activeTenant?.id || sendingRef.current) return;
+    const id = selectedId;
+    const sent = { ...draft };
+    setComposerError(null);
+    sendingRef.current = true; setSending(true);
+    try {
+      if (composerMode === "note") {
+        if (!sent.text.trim()) throw new Error("Enter an internal note.");
+        await apiClient.post(`/inbox/conversations/${id}/notes`, { body: sent.text.trim() }, { tenantId: activeTenant.id });
+      } else {
+        const parsed = inboxSendMessageSchema.safeParse({ text: sent.text, type: sent.type, ...(sent.type !== "text" ? { mediaUrl: sent.mediaUrl } : {}) });
+        if (!parsed.success) throw new Error(parsed.error.issues.map(issue => issue.message).join(" "));
+        await apiClient.post(`/inbox/conversations/${id}/messages`, parsed.data, { tenantId: activeTenant.id });
+      }
+      setDrafts(current => {
+        const latest = current[id] ?? emptyInboxDraft;
+        return { ...current, [id]: composerMode === "note" ? { ...latest, text: latest.text === sent.text ? "" : latest.text } : clearSentDraft(latest, sent) };
       });
-    }
-
-    await loadThread(selectedId);
-    await loadConversations();
+      if (selectedIdRef.current === id) await loadThread(id);
+      await loadConversations();
+    } catch (error) { setComposerError(error instanceof Error ? error.message : "Message was not sent. Your draft is kept."); }
+    finally { sendingRef.current = false; setSending(false); }
   }
 
   async function changeStatus(status: InboxConversation["status"]) {
+    if (!canReply) return;
     if (!selectedId) {
       return;
     }
@@ -407,6 +484,7 @@ export default function InboxPage() {
   }
 
   async function assignConversation(assigneeUserId: string | null) {
+    if (!canReply) return;
     if (!selectedId) {
       return;
     }
@@ -417,6 +495,7 @@ export default function InboxPage() {
   }
 
   async function addTag() {
+    if (!canReply) return;
     if (!selectedId || !tagName.trim()) {
       return;
     }
@@ -430,6 +509,7 @@ export default function InboxPage() {
   }
 
   async function updateAiToggle(next: { aiEnabled?: boolean; humanHandover?: boolean }) {
+    if (!canReply) return;
     if (!selectedId) {
       return;
     }
@@ -448,6 +528,7 @@ export default function InboxPage() {
   }
 
   async function removeTag(tagId: string) {
+    if (!canReply) return;
     if (!selectedId) {
       return;
     }
@@ -459,6 +540,7 @@ export default function InboxPage() {
 
   async function createDraftOrderFromConversation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canManageOrders) return;
     if (!selectedConversation || !activeTenant?.id || !orderDraft.name.trim()) {
       return;
     }
@@ -497,7 +579,7 @@ export default function InboxPage() {
             <Circle className="h-2 w-2 fill-emerald-500 text-emerald-500" />
             Realtime shared inbox
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Inbox</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Inbox</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Manage WhatsApp conversations, assignments, internal notes, and customer context.
           </p>
@@ -507,10 +589,7 @@ export default function InboxPage() {
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Refresh
           </Button>
-          <Button type="button">
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-            AI assist
-          </Button>
+          <Button asChild><Link href="/ai-assistant"><Sparkles className="h-4 w-4" aria-hidden="true" />AI assistant</Link></Button>
         </div>
       </div>
 
@@ -520,14 +599,14 @@ export default function InboxPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-[calc(100vh-12rem)] overflow-hidden rounded-lg border bg-card shadow-sm xl:grid-cols-[360px_minmax(0,1fr)_340px]">
-        <aside className="border-b xl:border-b-0 xl:border-r">
+      <div className="nova-inbox-layout grid min-h-[calc(100vh-12rem)] overflow-hidden rounded-lg border bg-card shadow-sm" data-view={mobileView}>
+        <aside className="nova-inbox-list border-b xl:border-b-0 xl:border-r">
           <div className="space-y-3 border-b p-4">
             <label className="relative block">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => { setQuery(event.target.value); setPage(1); }}
                 placeholder="Search conversations"
                 className="h-10 w-full rounded-md border bg-background pl-9 pr-3 text-sm outline-none ring-offset-background transition focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -535,7 +614,7 @@ export default function InboxPage() {
             <div className="flex flex-wrap gap-2">
               <select
                 value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
+                onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}
                 className="h-9 rounded-md border bg-background px-3 text-sm"
                 aria-label="Filter conversations by status"
               >
@@ -548,7 +627,7 @@ export default function InboxPage() {
               </select>
               <button
                 type="button"
-                onClick={() => setUnreadOnly((value) => !value)}
+                onClick={() => { setUnreadOnly((value) => !value); setPage(1); }}
                 className={cn(
                   "h-9 rounded-md border px-3 text-sm transition-colors",
                   unreadOnly ? "bg-foreground text-background" : "bg-background hover:bg-accent"
@@ -581,8 +660,9 @@ export default function InboxPage() {
                 return (
                   <button
                     key={conversation.id}
+                    ref={active ? selectedListButton : undefined}
                     type="button"
-                    onClick={() => setSelectedId(conversation.id)}
+                    onClick={() => { selectedIdRef.current = conversation.id; setSelectedId(conversation.id); setMobileView("thread"); }}
                     className={cn(
                       "mb-2 w-full rounded-lg border p-3 text-left transition hover:bg-accent",
                       active ? "border-primary/40 bg-accent shadow-sm" : "bg-background"
@@ -624,9 +704,15 @@ export default function InboxPage() {
               })
             )}
           </div>
+          <div className="flex items-center justify-between gap-2 border-t p-3 text-xs">
+            <Button type="button" size="sm" variant="outline" disabled={loadingConversations || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</Button>
+            <span>Page {page} of {Math.max(1, pagination.totalPages)} · {pagination.total} chats</span>
+            <Button type="button" size="sm" variant="outline" disabled={loadingConversations || page >= pagination.totalPages} onClick={() => setPage(value => value + 1)}>Next</Button>
+          </div>
         </aside>
 
-        <section className="flex min-h-[680px] flex-col border-b xl:border-b-0 xl:border-r">
+        <section className="nova-inbox-thread flex min-h-[580px] flex-col border-b xl:border-b-0 xl:border-r">
+          <div className="border-b p-3 xl:hidden"><Button ref={backToListButton} variant="ghost" size="sm" onClick={() => setMobileView("list")}><ArrowLeft size={16} />All conversations</Button></div>
           {selectedConversation ? (
             <>
               <div className="flex flex-col gap-3 border-b p-4 md:flex-row md:items-center md:justify-between">
@@ -645,6 +731,7 @@ export default function InboxPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <select
+                    disabled={!canReply}
                     value={selectedConversation.status}
                     onChange={(event) =>
                       void changeStatus(event.target.value as InboxConversation["status"])
@@ -658,17 +745,15 @@ export default function InboxPage() {
                       </option>
                     ))}
                   </select>
-                  <Button type="button" variant="outline" size="sm">
+                  <Button type="button" variant="outline" size="sm" disabled={!canReply || sending} onClick={() => { setComposerMode("reply"); updateDraft({ type: draft.type === "text" ? "image" : "text" }); }}>
                     <Paperclip className="h-4 w-4" aria-hidden="true" />
                     Media
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" aria-label="More actions">
-                    <MoreHorizontal className="h-4 w-4" />
                   </Button>
                 </div>
               </div>
 
-              <div className="flex-1 space-y-3 overflow-y-auto bg-muted/25 p-4">
+              <div className="max-h-[65vh] flex-1 space-y-3 overflow-y-auto bg-muted/25 p-4">
+                {thread?.messagePagination.hasMore ? <Button type="button" variant="outline" size="sm" disabled={loadingOlder || loadingThread} onClick={() => void loadOlder("messages")}>{loadingOlder ? "Loading…" : "Load earlier messages"}</Button> : null}
                 {loadingThread ? (
                   <div className="space-y-3">
                     <Skeleton className="h-12 w-2/3 rounded-lg" />
@@ -728,6 +813,10 @@ export default function InboxPage() {
                                   {message.metadata.failureReason}
                                 </span>
                               ) : null}
+                              {message.status.toUpperCase() === "FAILED" && canReply ? <button type="button" className="underline" onClick={() => {
+                                setComposerMode("reply");
+                                updateDraft({ text: message.text ?? "", type: message.type.toLowerCase() === "image" ? "image" : message.type.toLowerCase() === "document" ? "document" : "text", mediaUrl: message.mediaUrl ?? "" });
+                              }}>Use as draft to retry</button> : null}
                             </div>
                           ) : null}
                         </div>
@@ -744,6 +833,7 @@ export default function InboxPage() {
               </div>
 
               <div className="border-t bg-card p-4">
+                {composerError ? <p role="alert" className="mb-3 text-sm text-red-500">{composerError} Your draft has been kept if sending failed.</p> : null}
                 <div className="mb-3 flex items-center gap-2">
                   <button
                     type="button"
@@ -766,16 +856,23 @@ export default function InboxPage() {
                     Internal note
                   </button>
                 </div>
+                {composerMode === "reply" ? <fieldset disabled={!canReply || sending} className="mb-3 space-y-2">
+                  <select aria-label="Message type" value={draft.type} onChange={event => updateDraft({ type: event.target.value as InboxDraft["type"] })} className="h-9 rounded-md border bg-background px-3 text-sm">
+                    <option value="text">Text</option><option value="image">Image (JPEG / PNG)</option><option value="document">Document (PDF)</option>
+                  </select>
+                  {draft.type !== "text" ? <><input type="url" aria-label="Public attachment URL" value={draft.mediaUrl} onChange={event => updateDraft({ mediaUrl: event.target.value })} placeholder="https://your-website.com/attachment" className="h-10 w-full rounded-md border bg-background px-3 text-sm" /><p className="text-xs text-muted-foreground">Public HTTPS link · images up to 5 MB, PDF up to 10 MB. Caption below is optional.</p></> : null}
+                </fieldset> : null}
                 <div className="flex gap-2">
                   <textarea
                     value={messageText}
+                    disabled={!canReply}
                     onChange={(event) => setMessageText(event.target.value)}
                     placeholder={composerMode === "note" ? "Write a private note" : "Write a WhatsApp reply"}
                     className="min-h-20 flex-1 resize-none rounded-lg border bg-background p-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
-                  <Button type="button" className="h-20 px-4" onClick={() => void sendComposer()}>
+                  <Button type="button" className="h-20 px-4" onClick={() => void sendComposer()} disabled={!canReply || sending}>
                     <Send className="h-4 w-4" aria-hidden="true" />
-                    Send
+                    {sending ? "Sending…" : "Send"}
                   </Button>
                 </div>
               </div>
@@ -791,7 +888,7 @@ export default function InboxPage() {
           )}
         </section>
 
-        <aside className="space-y-4 p-4">
+        <aside className="nova-inbox-context space-y-4 p-4">
           {selectedConversation ? (
             <>
               <div className="rounded-lg border bg-background p-4">
@@ -826,6 +923,7 @@ export default function InboxPage() {
                   <UsersRound className="h-4 w-4 text-muted-foreground" />
                 </div>
                 <select
+                  disabled={!canReply}
                   value={selectedConversation.assignedUserId ?? ""}
                   onChange={(event) => void assignConversation(event.target.value || null)}
                   className="mt-3 h-10 w-full rounded-md border bg-background px-3 text-sm"
@@ -849,6 +947,7 @@ export default function InboxPage() {
                   <span>AI enabled</span>
                   <input
                     type="checkbox"
+                    disabled={!canReply}
                     checked={aiEnabled}
                     onChange={(event) => void updateAiToggle({ aiEnabled: event.target.checked })}
                   />
@@ -857,6 +956,7 @@ export default function InboxPage() {
                   <span>Human handover</span>
                   <input
                     type="checkbox"
+                    disabled={!canReply}
                     checked={handover}
                     onChange={(event) => void updateAiToggle({ humanHandover: event.target.checked })}
                   />
@@ -885,7 +985,7 @@ export default function InboxPage() {
                     <p className="text-sm text-muted-foreground">No orders linked to this customer yet.</p>
                   )}
                 </div>
-                <form onSubmit={createDraftOrderFromConversation} className="mt-3 space-y-2">
+                <form onSubmit={createDraftOrderFromConversation} className="mt-3 space-y-2"><fieldset disabled={!canManageOrders} className="contents">
                   <input
                     value={orderDraft.name}
                     onChange={(event) => setOrderDraft({ ...orderDraft, name: event.target.value })}
@@ -915,7 +1015,7 @@ export default function InboxPage() {
                     <Plus className="h-4 w-4" />
                     Create draft order
                   </Button>
-                </form>
+                </fieldset></form>
               </div>
 
               <div className="rounded-lg border bg-background p-4">
@@ -955,6 +1055,7 @@ export default function InboxPage() {
                       <button
                         key={tag.id}
                         type="button"
+                        disabled={!canReply}
                         onClick={() => void removeTag(tag.id)}
                         className="rounded-full border px-2.5 py-1 text-xs"
                       >
@@ -967,12 +1068,13 @@ export default function InboxPage() {
                 </div>
                 <div className="mt-3 flex gap-2">
                   <input
+                    disabled={!canReply}
                     value={tagName}
                     onChange={(event) => setTagName(event.target.value)}
                     placeholder="Add tag"
                     className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm"
                   />
-                  <Button type="button" size="icon" variant="outline" onClick={() => void addTag()}>
+                  <Button type="button" size="icon" variant="outline" onClick={() => void addTag()} disabled={!canReply}>
                     <Plus className="h-4 w-4" />
                   </Button>
                 </div>
@@ -992,6 +1094,7 @@ export default function InboxPage() {
 
               <div className="rounded-lg border bg-background p-4">
                 <h3 className="text-sm font-semibold">Internal notes</h3>
+                {thread?.notePagination.hasMore ? <Button type="button" variant="outline" size="sm" disabled={loadingOlder} onClick={() => void loadOlder("notes")}>Load earlier notes</Button> : null}
                 <div className="mt-3 space-y-2">
                   {thread?.notes.length ? (
                     thread.notes.map((note) => (

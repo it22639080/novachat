@@ -7,6 +7,7 @@ import {
   inboxConversationQuerySchema,
   inboxCreateNoteSchema,
   inboxSendMessageSchema,
+  inboxThreadQuerySchema,
   inboxTagSchema
 } from "@novachat/shared-types";
 import { InboxService } from "../../application/services/inbox-service.js";
@@ -55,7 +56,7 @@ export class InboxController {
 
   async thread(req: Request, res: Response) {
     const { id } = inboxConversationIdParamSchema.parse(req.params);
-    const result = await inboxService.getThread(tenantIdFromRequest(req), actorFromRequest(req), id);
+    const result = await inboxService.getThread(tenantIdFromRequest(req), actorFromRequest(req), id, inboxThreadQuerySchema.parse(req.query));
     sendSuccess(res, result);
   }
 

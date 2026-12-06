@@ -124,6 +124,7 @@ export class SimulatorService {
     const aiResult = await aiAssistantEngineService.handleIncomingMessage({
       tenantId,
       conversationId: result.conversation.id,
+      incomingMessageId: result.message.id,
       source: "simulator"
     });
     const aiMessage =

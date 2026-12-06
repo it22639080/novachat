@@ -1,7 +1,7 @@
 "use client";
 
 import { Building2 } from "lucide-react";
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@novachat/ui";
+import { Button, Card, CardContent, CardDescription, CardHeader } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 
 export default function SelectTenantPage() {
@@ -10,8 +10,10 @@ export default function SelectTenantPage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Select workspace</CardTitle>
-        <CardDescription>Choose the tenant context for this session.</CardDescription>
+        <h1 data-slot="card-title">Select workspace</h1>
+        <CardDescription>
+          Choose where you’d like to work today. Each business has its own space.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {tenants.length === 0 ? (

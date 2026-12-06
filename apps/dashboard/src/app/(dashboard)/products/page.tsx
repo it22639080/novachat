@@ -1,18 +1,22 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
-import { Boxes, ImageIcon, PackagePlus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Boxes, ImageIcon, PackagePlus, Pencil, RefreshCw, Search, Trash2 } from "lucide-react";
 import { Badge, Button, Skeleton } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { ApiClientError, apiClient } from "@/lib/api-client";
+import { StockHistory } from "@/components/dashboard/stock-history";
 
 type Product = {
   id: string;
   categoryId: string | null;
   category: { id: string; name: string; slug: string } | null;
   sku: string | null;
+  color: string | null;
+  size: string | null;
   name: string;
   description: string | null;
   price: number;
@@ -30,6 +34,8 @@ type PaginatedResult<T> = { items: T[]; pagination: { total: number } };
 const emptyForm = {
   name: "",
   sku: "",
+  color: "",
+  size: "",
   categoryName: "",
   description: "",
   price: "0",
@@ -50,7 +56,12 @@ function productStatusVariant(status: Product["status"]) {
 
 export default function ProductsPage() {
   const { activeTenant } = useAuth();
+  return <TenantProducts key={activeTenant?.id ?? "no-tenant"} />;
+}
+function TenantProducts() {
+  const { activeTenant, user, hasPermission } = useAuth();
   const tenantId = activeTenant?.id;
+  const canManage = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("commerce.manage")));
   const [products, setProducts] = React.useState<Product[]>([]);
   const [categories, setCategories] = React.useState<Category[]>([]);
   const [query, setQuery] = React.useState("");
@@ -59,6 +70,10 @@ export default function ProductsPage() {
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [editingStock, setEditingStock] = React.useState<number | null>(null);
+  const [stockReason, setStockReason] = React.useState("");
+  const [historyProduct, setHistoryProduct] = React.useState<{ id: string; name: string } | null>(null);
 
   const loadProducts = React.useCallback(async () => {
     if (!tenantId) {
@@ -98,26 +113,34 @@ export default function ProductsPage() {
 
   async function createProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenantId) return;
+    if (!tenantId || !canManage || saving) return;
     setSaving(true);
 
     try {
-      await apiClient.post(
-        "/products",
+      const save = editingId ? apiClient.patch : apiClient.post;
+      await save(
+        editingId ? `/products/${editingId}` : "/products",
         {
           name: form.name,
           sku: form.sku || undefined,
+          color: form.color || null,
+          size: form.size || null,
           categoryName: form.categoryName || undefined,
           description: form.description || undefined,
           price: Number(form.price),
           currency: form.currency,
           stockQuantity: Number(form.stockQuantity),
+          ...(editingId ? { expectedStockQuantity: editingStock, stockReason: stockReason.trim() || undefined } : {}),
           status: Number(form.stockQuantity) > 0 ? "ACTIVE" : "OUT_OF_STOCK",
-          images: form.imageUrl ? [{ url: form.imageUrl, alt: form.name, position: 0 }] : []
+          isActive: true,
+          ...(!editingId || form.imageUrl !== (products.find(product => product.id === editingId)?.images[0]?.url ?? "") ? {
+            images: [...(form.imageUrl ? [{ url: form.imageUrl, alt: form.name, position: 0 }] : []), ...(editingId ? (products.find(product => product.id === editingId)?.images.slice(1) ?? []).map(image => ({ url: image.url, alt: image.alt ?? undefined, position: image.position })) : [])]
+          } : {})
         },
         { tenantId }
       );
       setForm(emptyForm);
+      setEditingId(null);
       setMessage("Product saved.");
       await loadProducts();
     } catch (error) {
@@ -128,9 +151,11 @@ export default function ProductsPage() {
   }
 
   async function archiveProduct(productId: string) {
-    if (!tenantId) return;
-    await apiClient.delete(`/products/${productId}`, { tenantId });
-    await loadProducts();
+    if (!tenantId || !canManage || saving) return;
+    setSaving(true);
+    try { await apiClient.delete(`/products/${productId}`, { tenantId }); await loadProducts(); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Could not archive product."); }
+    finally { setSaving(false); }
   }
 
   return (
@@ -140,7 +165,7 @@ export default function ProductsPage() {
           <div className="inline-flex rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             Commerce / Catalog
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Products</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Products</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Manage the catalog AI and agents use for chat-assisted selling.
           </p>
@@ -211,6 +236,7 @@ export default function ProductsPage() {
                     <p className="truncate text-sm text-muted-foreground">
                       {product.sku ?? "No SKU"} · {product.category?.name ?? "Uncategorized"}
                     </p>
+                    <p className="text-sm text-muted-foreground">{[product.color, product.size].filter(Boolean).join(" / ")}</p>
                   </div>
                   <div className="text-sm">
                     <p className="font-semibold">{money(product)}</p>
@@ -218,11 +244,12 @@ export default function ProductsPage() {
                   </div>
                   <div className="text-sm">
                     <p className="font-semibold">{product.stockQuantity}</p>
-                    <p className="text-muted-foreground">Stock</p>
+                    <button type="button" className="text-muted-foreground underline" onClick={() => setHistoryProduct({ id: product.id, name: product.name })}>Stock history</button>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <Badge variant={productStatusVariant(product.status)}>{product.status}</Badge>
-                    <Button type="button" size="icon" variant="ghost" onClick={() => void archiveProduct(product.id)} aria-label="Archive product">
+                    <Button type="button" size="icon" variant="ghost" disabled={!canManage || saving} aria-label={`Edit ${product.name}`} onClick={() => { setEditingId(product.id); setEditingStock(product.stockQuantity); setStockReason(""); setForm({ name: product.name, sku: product.sku ?? "", color: product.color ?? "", size: product.size ?? "", categoryName: product.category?.name ?? "", description: product.description ?? "", price: String(product.price), currency: product.currency, stockQuantity: String(product.stockQuantity), imageUrl: product.images[0]?.url ?? "" }); }}><Pencil className="h-4 w-4" /></Button>
+                    <Button type="button" size="icon" variant="ghost" disabled={!canManage || saving} onClick={() => void archiveProduct(product.id)} aria-label="Archive product">
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
@@ -240,11 +267,13 @@ export default function ProductsPage() {
           <form onSubmit={createProduct} className="rounded-lg border bg-card p-4 shadow-sm">
             <div className="flex items-center gap-2">
               <PackagePlus className="h-4 w-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold">Add product</h2>
+              <h2 className="text-sm font-semibold">{editingId ? "Edit product / stock" : "Add product"}</h2>
             </div>
-            <div className="mt-4 space-y-3">
+            <fieldset disabled={!canManage || saving} className="mt-4 space-y-3">
+              <p className="text-sm text-muted-foreground">Use one record and unique SKU per size/colour combination so each has its own price and stock.</p>
               <input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Product name" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <input value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} placeholder="SKU" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+              <div className="grid grid-cols-2 gap-2"><input aria-label="Colour" maxLength={60} value={form.color} onChange={event => setForm({ ...form, color: event.target.value })} placeholder="Colour (Black)" className="h-10 min-w-0 rounded-md border bg-background px-3 text-sm" /><input aria-label="Size" maxLength={40} value={form.size} onChange={event => setForm({ ...form, size: event.target.value })} placeholder="Size (L)" className="h-10 min-w-0 rounded-md border bg-background px-3 text-sm" /></div>
               <input list="categories" value={form.categoryName} onChange={(event) => setForm({ ...form, categoryName: event.target.value })} placeholder="Category" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <datalist id="categories">
                 {categories.map((category) => <option key={category.id} value={category.name} />)}
@@ -261,10 +290,13 @@ export default function ProductsPage() {
                 </select>
               </div>
               <input type="number" min="0" value={form.stockQuantity} onChange={(event) => setForm({ ...form, stockQuantity: event.target.value })} placeholder="Stock quantity" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+              {editingId && Number(form.stockQuantity) !== editingStock ? <input required maxLength={500} aria-label="Reason for changing stock" value={stockReason} onChange={event => setStockReason(event.target.value)} placeholder="Reason for changing stock" className="h-10 w-full rounded-md border bg-background px-3 text-sm" /> : null}
               <input value={form.imageUrl} onChange={(event) => setForm({ ...form, imageUrl: event.target.value })} placeholder="Image URL" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <Button type="submit" className="w-full" disabled={saving}>{saving ? "Saving..." : "Save product"}</Button>
-            </div>
+              {editingId ? <Button type="button" variant="outline" className="w-full" onClick={() => { setEditingId(null); setForm(emptyForm); }}>Cancel editing</Button> : null}
+            </fieldset>
           </form>
+          {historyProduct && tenantId ? <StockHistory key={historyProduct.id} productId={historyProduct.id} name={historyProduct.name} tenantId={tenantId} canManage={canManage} onAdjusted={loadProducts} /> : null}
         </aside>
       </div>
     </div>

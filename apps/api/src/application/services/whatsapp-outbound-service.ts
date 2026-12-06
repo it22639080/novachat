@@ -1,8 +1,11 @@
+import { assertConversationMessagingAccess } from "./subscription-billing.js";
 import { Prisma, prisma } from "@novachat/database";
 import { MessageProcessingService } from "./message-processing-service.js";
 import { whatsappOutboundQueue, type WhatsAppOutboundQueueJob } from "../../infrastructure/queue/queue.js";
 import { logger } from "../../infrastructure/logger/logger.js";
 import { notFound } from "../../shared/errors/app-error.js";
+import type { OutboundMedia } from "../whatsapp/whatsapp-provider.js";
+import { attachmentUrl } from "../../infrastructure/http/public-attachment.js";
 
 type OutboundOrigin = "AI" | "AGENT" | "SYSTEM";
 
@@ -28,12 +31,21 @@ function resolveRecipient(input: { providerType: string; customer: { phone: stri
 
 export class WhatsAppOutboundService {
   async enqueueConversationText(input: {
+    tenantId: string; conversationId: string; text: string; origin: OutboundOrigin; incomingMessageId?: string;
+  }) {
+    return this.enqueueConversationMessage(input);
+  }
+
+  async enqueueConversationMessage(input: {
     tenantId: string;
     conversationId: string;
     text: string;
     origin: OutboundOrigin;
     incomingMessageId?: string;
+    media?: OutboundMedia;
   }) {
+    await assertConversationMessagingAccess(input.tenantId, input.conversationId);
+    if (input.media) attachmentUrl(input.media.url);
     const conversation = await prisma.conversation.findFirst({
       where: { id: input.conversationId, tenantId: input.tenantId, deletedAt: null },
       include: {
@@ -50,7 +62,8 @@ export class WhatsAppOutboundService {
       const result = await messageProcessingService.processOutgoing({
         tenantId: input.tenantId,
         conversationId: input.conversationId,
-        type: "text",
+        type: input.media?.type ?? "text",
+        ...(input.media ? { mediaUrl: input.media.url } : {}),
         text: input.text,
         source: "simulator",
         status: "sent",
@@ -94,7 +107,8 @@ export class WhatsAppOutboundService {
       tenantId: input.tenantId,
       conversationId: input.conversationId,
       whatsappAccountId: conversation.whatsappAccount.id,
-      type: "text",
+      type: input.media?.type ?? "text",
+      ...(input.media ? { mediaUrl: input.media.url } : {}),
       text: input.text,
       source: "whatsapp",
       status: "queued",
@@ -121,7 +135,7 @@ export class WhatsAppOutboundService {
     });
 
     await whatsappOutboundQueue.add(
-      "send-text",
+      input.media ? "send-media" : "send-text",
       {
         outboundJobId: outboundJob.id,
         tenantId: input.tenantId,
@@ -132,6 +146,7 @@ export class WhatsAppOutboundService {
         internalMessageId: result.message.id,
         recipient,
         text: input.text,
+        ...(input.media ? { media: input.media } : {}),
         origin: input.origin
       } satisfies WhatsAppOutboundQueueJob,
       { jobId: outboundJob.id, attempts: 3 }

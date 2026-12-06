@@ -5,6 +5,9 @@ import { logger } from "../logger/logger.js";
 const redisUrl = new URL(env.REDIS_URL);
 type QueueLike = Pick<Queue, "add" | "close" | "on" | "name">;
 export type WhatsAppOutboundQueueJob = {
+  media?: import("../../application/whatsapp/whatsapp-provider.js").OutboundMedia;
+  reminder?: { appointmentId: string; eventId: string };
+  template?: import("../../application/whatsapp/whatsapp-provider.js").OutboundTemplate;
   outboundJobId: string;
   tenantId: string;
   connectionId: string;
@@ -61,8 +64,11 @@ export const usageQueue = createQueue("usage", 3000, 100, 500);
 export const campaignQueue = createQueue("campaign", 5000, 250, 1000);
 
 export const whatsappOutboundQueue = createQueue("whatsapp-outbound", 2000, 500, 1000);
+export const authEmailQueue = createQueue("auth-email", 5000, 100, 100);
+export const appointmentReminderQueue = createQueue("appointment-reminder", 5000, 100, 100);
+export const webPushQueue = createQueue("web-push", 5000, 20, 100);
 
-for (const queue of [foundationQueue, knowledgeQueue, usageQueue, campaignQueue, whatsappOutboundQueue]) {
+for (const queue of [foundationQueue, knowledgeQueue, usageQueue, campaignQueue, whatsappOutboundQueue, authEmailQueue, appointmentReminderQueue, webPushQueue]) {
   queue.on("error", (error) => {
     logger.error(
       {
@@ -77,6 +83,6 @@ for (const queue of [foundationQueue, knowledgeQueue, usageQueue, campaignQueue,
 
 export async function closeQueues() {
   await Promise.all(
-    [foundationQueue, knowledgeQueue, usageQueue, campaignQueue, whatsappOutboundQueue].map((queue) => queue.close())
+    [foundationQueue, knowledgeQueue, usageQueue, campaignQueue, whatsappOutboundQueue, authEmailQueue, appointmentReminderQueue, webPushQueue].map((queue) => queue.close())
   );
 }

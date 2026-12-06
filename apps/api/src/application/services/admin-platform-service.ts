@@ -1,7 +1,9 @@
+import { billingPlanCodeSchema } from "@novachat/shared-types";
 import { Prisma, prisma } from "@novachat/database";
 import type {
   AdminAnnouncementInput,
   AdminChangePlanInput,
+  AdminRenewSubscriptionInput,
   AdminFeatureFlagsInput,
   AdminListQuery,
   AdminPaymentReviewInput,
@@ -12,9 +14,11 @@ import type {
   AdminTenantStatusUpdateInput,
   AdminUsageCreditsInput
 } from "@novachat/shared-types";
-import { badRequest, notFound } from "../../shared/errors/app-error.js";
+import { badRequest, notFound, forbidden } from "../../shared/errors/app-error.js";
 import { createPagination } from "../../shared/pagination/create-pagination.js";
 import { slugify } from "../../shared/strings/slugify.js";
+
+import { billingTransaction, effectiveSubscriptionOrder, effectiveSubscriptionWhere, hasSubscriptionAccess, nextBillingMonth, syncSubscriptionUsage, resolvePlanLimits, planColumnsFromLimits } from "./subscription-billing.js";
 
 const activeTenantStatuses = ["ACTIVE", "APPROVED"] as const;
 const activeSubscriptionStatuses = ["TRIAL", "TRIALING", "ACTIVE"] as const;
@@ -81,16 +85,25 @@ function isPaymentStatus(status: string | undefined): status is (typeof paymentS
 
 function planLimitsFromInput(input: AdminPlanInput | AdminPlanUpdateInput) {
   const limits: Record<string, unknown> = {};
-  if (input.aiReplyLimit !== undefined) limits.aiResponses = input.aiReplyLimit;
+  if (input.aiReplyLimit !== undefined) limits.aiMonthlyReplies = input.aiReplyLimit;
   if (input.aiInputTokenLimit !== undefined) limits.aiInputTokens = input.aiInputTokenLimit;
   if (input.aiOutputTokenLimit !== undefined) limits.aiOutputTokens = input.aiOutputTokenLimit;
-  if (input.whatsappMessageLimit !== undefined) limits.monthlyMessages = input.whatsappMessageLimit;
-  if (input.agentLimit !== undefined) limits.seats = input.agentLimit;
+  if (input.whatsappMessageLimit !== undefined) {
+    limits.monthlyMessages = input.whatsappMessageLimit;
+    limits.monthlyConversations = input.whatsappMessageLimit;
+    limits.monthlyCampaignSends = input.whatsappMessageLimit;
+  }
+  if (input.agentLimit !== undefined) limits.teamMembers = input.agentLimit;
   if (input.whatsappAccountLimit !== undefined) limits.whatsappAccounts = input.whatsappAccountLimit;
   if (input.knowledgeBaseStorageLimitBytes !== undefined) {
-    limits.knowledgeBaseStorageLimitBytes = input.knowledgeBaseStorageLimitBytes;
+    limits.knowledgeBaseStorageMb = Math.ceil(input.knowledgeBaseStorageLimitBytes / (1024 * 1024));
   }
-  if (input.featuresJson !== undefined) limits.features = input.featuresJson;
+  if (input.featuresJson !== undefined) {
+    limits.features = input.featuresJson;
+    for (const key of ["advancedAnalytics", "integrations"] as const) {
+      if (input.featuresJson[key] !== undefined) limits[key] = input.featuresJson[key];
+    }
+  }
   return limits;
 }
 
@@ -611,80 +624,87 @@ export class AdminPlatformService {
     });
   }
 
+  async tenantSubscription(tenantId: string) {
+    const tenant = await prisma.tenant.findFirst({ where: { id: tenantId, deletedAt: null }, select: { id: true } });
+    if (!tenant) throw notFound("Business not found");
+    return prisma.subscription.findFirst({
+      where: effectiveSubscriptionWhere(tenantId), orderBy: effectiveSubscriptionOrder,
+      select: { id: true, planId: true, status: true, endAt: true, currentPeriodEnd: true, billingCycle: true }
+    });
+  }
+
   async changeUserPlan(userId: string, input: AdminChangePlanInput, actorUserId?: string | null) {
-    const tenantId = await this.primaryOwnerTenantIdForUser(userId);
-    const plan = await prisma.plan.findFirst({ where: { id: input.planId, deletedAt: null } });
-    if (!plan) throw notFound("Plan not found");
+    // A user may own several businesses; never silently pick the first one.
+    const membership = await prisma.tenantMember.findFirst({
+      where: { userId, tenantId: input.tenantId, role: "OWNER", deletedAt: null }
+    });
+    if (!membership) throw notFound("The selected business is not owned by this user");
+    return this.renewTenantSubscription(input.tenantId, input, actorUserId);
+  }
 
-    const now = new Date();
-    const endAt = input.endAt ? new Date(input.endAt) : addDays(now, input.billingCycle === "YEARLY" ? 365 : 30);
+  async renewTenantSubscription(tenantId: string, input: AdminRenewSubscriptionInput, actorUserId?: string | null) {
+    if (!actorUserId) throw forbidden("Platform administrator access is required.");
+    const endAt = new Date(input.endAt);
+    if (!Number.isFinite(endAt.getTime()) || endAt.getTime() <= Date.now()) {
+      throw badRequest("The renewal expiry must be in the future.");
+    }
+    if (input.paymentReceived !== true) throw badRequest("Confirm the bank transfer before renewing.");
 
-    return prisma.$transaction(async (tx) => {
+    return billingTransaction(async (tx) => {
+      const actor = await tx.user.findFirst({ where: { id: actorUserId, isSuperAdmin: true, deletedAt: null }, select: { id: true } });
+      if (!actor) throw forbidden("Platform administrator access is required.");
+      const tenant = await tx.tenant.findFirst({ where: { id: tenantId, deletedAt: null } });
+      if (!tenant) throw notFound("Business not found");
+      if (!activeTenantStatuses.includes(tenant.status as typeof activeTenantStatuses[number])) {
+        throw badRequest("Approve or reactivate this business before renewing its subscription.");
+      }
+      const plan = await tx.plan.findFirst({ where: { id: input.planId, deletedAt: null, isActive: true } });
+      if (!plan) throw notFound("Active plan not found");
       const existing = await tx.subscription.findFirst({
-        where: { tenantId, deletedAt: null },
-        orderBy: { createdAt: "desc" }
+        where: effectiveSubscriptionWhere(tenantId), orderBy: effectiveSubscriptionOrder
       });
-      const subscription = existing
-        ? await tx.subscription.update({
-            where: { id: existing.id },
-            data: {
-              planId: plan.id,
-              status: "ACTIVE",
-              billingCycle: input.billingCycle,
-              currentPeriodStart: now,
-              currentPeriodEnd: endAt,
-              startAt: existing.startAt ?? now,
-              endAt,
-              autoRenew: true,
-              cancelAtPeriodEnd: false,
-              cancelledAt: null
-            }
-          })
-        : await tx.subscription.create({
-            data: {
-              tenantId,
-              planId: plan.id,
-              status: "ACTIVE",
-              billingCycle: input.billingCycle,
-              currentPeriodStart: now,
-              currentPeriodEnd: endAt,
-              startAt: now,
-              endAt,
-              autoRenew: true
-            }
-          });
+      const previousEnd = existing ? existing.endAt ?? existing.currentPeriodEnd : null;
+      if (hasSubscriptionAccess(existing) && previousEnd && endAt < previousEnd) {
+        throw badRequest("Renewal cannot shorten the business's current access. Choose a later expiry.");
+      }
+      // Exact dates make retries idempotent, including after a lost response.
+      if (existing?.status === "ACTIVE" && existing.planId === plan.id &&
+          existing.billingCycle === input.billingCycle && previousEnd?.getTime() === endAt.getTime() &&
+          !existing.cancelAtPeriodEnd && !existing.autoRenew) return existing;
 
-      await tx.tenantUsageLimit.upsert({
-        where: { tenantId },
-        update: {
-          planName: plan.name,
-          billingStatus: "ACTIVE",
-          aiMonthlyReplyLimit: plan.aiReplyLimit,
-          whatsappMonthlyMessageLimit: plan.whatsappMessageLimit,
-          billingCycleStart: now,
-          billingCycleEnd: endAt
-        },
-        create: {
-          tenantId,
-          planName: plan.name,
-          billingStatus: "ACTIVE",
-          aiMonthlyReplyLimit: plan.aiReplyLimit,
-          whatsappMonthlyMessageLimit: plan.whatsappMessageLimit,
-          billingCycleStart: now,
-          billingCycleEnd: endAt
+      const now = new Date();
+      const data = {
+        planId: plan.id, status: "ACTIVE" as const, billingCycle: input.billingCycle,
+        startAt: now, endAt, currentPeriodStart: now, currentPeriodEnd: endAt,
+        trialEndsAt: null, trialEndAt: null, cancelledAt: null,
+        autoRenew: false, cancelAtPeriodEnd: false, externalSubscription: null
+      };
+      const subscription = existing
+        ? await tx.subscription.update({ where: { id: existing.id }, data })
+        : await tx.subscription.create({ data: { tenantId, ...data } });
+      await tx.subscription.updateMany({
+        where: { tenantId, deletedAt: null, id: { not: subscription.id }, status: { in: ["TRIAL", "TRIALING", "ACTIVE", "PAST_DUE"] } },
+        data: { status: "CANCELED", cancelledAt: now, autoRenew: false, cancelAtPeriodEnd: false }
+      });
+      // Retire old checkout requests so they cannot be approved after this renewal.
+      await tx.invoice.updateMany({
+        where: { tenantId, deletedAt: null, status: "OPEN", subscription: { status: "CANCELED" } },
+        data: { status: "VOID" }
+      });
+      await tx.payment.updateMany({
+        where: { tenantId, deletedAt: null, status: "PENDING", invoice: { status: "VOID" } },
+        data: { status: "CANCELED" }
+      });
+      await syncSubscriptionUsage(tx, tenantId, plan, "ACTIVE", now, endAt);
+      await this.auditTx(tx, {
+        tenantId, actorUserId, action: "admin.subscription_renewed", entityType: "Subscription", entityId: subscription.id,
+        metadata: {
+          method: "BANK_TRANSFER", paymentReceived: true, bankReference: input.bankReference ?? null,
+          planId: plan.id, billingCycle: input.billingCycle, previousEndAt: previousEnd?.toISOString() ?? null,
+          endAt: endAt.toISOString()
         }
       });
-
-      await this.auditTx(tx, {
-        tenantId,
-        actorUserId,
-        action: "admin.plan_changed",
-        entityType: "Subscription",
-        entityId: subscription.id,
-        metadata: { userId, planId: plan.id, billingCycle: input.billingCycle }
-      });
-
-      return { userId, tenantId, subscriptionId: subscription.id, plan: plan.name, status: subscription.status };
+      return subscription;
     });
   }
 
@@ -749,16 +769,16 @@ export class AdminPlatformService {
       code: plan.code,
       name: plan.name,
       description: plan.description,
-      monthlyPrice: decimalToNumber(plan.monthlyPrice),
+      monthlyPrice: decimalToNumber(plan.priceMonthly),
       yearlyPrice: decimalToNumber(plan.yearlyPrice),
       currency: plan.currency,
-      limits: plan.limits,
-      aiReplyLimit: plan.aiReplyLimit,
+      limits: resolvePlanLimits(plan.limits, plan.featuresJson),
+      aiReplyLimit: resolvePlanLimits(plan.limits, plan.featuresJson).aiMonthlyReplies,
       aiInputTokenLimit: plan.aiInputTokenLimit,
       aiOutputTokenLimit: plan.aiOutputTokenLimit,
-      whatsappMessageLimit: plan.whatsappMessageLimit,
-      agentLimit: plan.agentLimit,
-      whatsappAccountLimit: plan.whatsappAccountLimit,
+      whatsappMessageLimit: resolvePlanLimits(plan.limits, plan.featuresJson).monthlyMessages,
+      agentLimit: resolvePlanLimits(plan.limits, plan.featuresJson).teamMembers,
+      whatsappAccountLimit: resolvePlanLimits(plan.limits, plan.featuresJson).whatsappAccounts,
       knowledgeBaseStorageLimitBytes: plan.knowledgeBaseStorageLimitBytes.toString(),
       featuresJson: plan.featuresJson,
       isActive: plan.isActive,
@@ -768,7 +788,7 @@ export class AdminPlatformService {
   }
 
   async createPlan(input: AdminPlanInput, actorUserId?: string | null) {
-    const code = input.code ?? slugify(input.name);
+    const code = billingPlanCodeSchema.parse(input.code ?? slugify(input.name));
     const plan = await prisma.plan.create({
       data: {
         code,
@@ -787,7 +807,7 @@ export class AdminPlatformService {
         knowledgeBaseStorageLimitBytes: BigInt(input.knowledgeBaseStorageLimitBytes),
         featuresJson: input.featuresJson as Prisma.InputJsonValue,
         isActive: input.isActive ?? true,
-        limits: planLimitsFromInput(input) as Prisma.InputJsonValue
+        limits: { ...planLimitsFromInput(input), ...resolvePlanLimits(planLimitsFromInput(input) as Prisma.JsonObject) } as Prisma.InputJsonValue
       }
     });
     await this.audit({
@@ -797,7 +817,7 @@ export class AdminPlatformService {
       entityId: plan.id,
       metadata: { code: plan.code, name: plan.name }
     });
-    return plan;
+    return { ...plan, knowledgeBaseStorageLimitBytes: plan.knowledgeBaseStorageLimitBytes.toString() };
   }
 
   async updatePlan(planId: string, input: AdminPlanUpdateInput, actorUserId?: string | null) {
@@ -810,7 +830,8 @@ export class AdminPlatformService {
     };
 
     const data: Prisma.PlanUpdateInput = {
-      limits: nextLimits as Prisma.InputJsonValue
+      ...planColumnsFromLimits(nextLimits as Prisma.JsonObject),
+      limits: { ...nextLimits, ...resolvePlanLimits(nextLimits as Prisma.JsonObject, existing.featuresJson) } as Prisma.InputJsonValue
     };
     if (input.code !== undefined) data.code = input.code;
     if (input.name !== undefined) data.name = input.name;
@@ -847,7 +868,7 @@ export class AdminPlatformService {
       entityId: plan.id,
       metadata: input as Prisma.InputJsonValue
     });
-    return plan;
+    return { ...plan, knowledgeBaseStorageLimitBytes: plan.knowledgeBaseStorageLimitBytes.toString() };
   }
 
   async subscriptions(query: AdminListQuery) {
@@ -952,68 +973,85 @@ export class AdminPlatformService {
   }
 
   async approvePayment(paymentId: string, input: AdminPaymentReviewInput, actorUserId?: string | null) {
-    const payment = await prisma.payment.findFirst({
-      where: { id: paymentId, deletedAt: null },
-      include: { invoice: true }
-    });
-    if (!payment) throw notFound("Payment not found");
-    const now = new Date();
-
-    return prisma.$transaction(async (tx) => {
-      const updated = await tx.payment.update({
-        where: { id: payment.id },
+    return billingTransaction(async (tx) => {
+      const reviewer = actorUserId && await tx.user.findFirst({
+        where: { id: actorUserId, isSuperAdmin: true, deletedAt: null }, select: { id: true }
+      });
+      if (!reviewer) throw forbidden("Only a platform admin can approve a payment.");
+      const payment = await tx.payment.findFirst({
+        where: { id: paymentId, deletedAt: null }, include: { invoice: true }
+      });
+      if (!payment) throw notFound("Payment not found");
+      // Replayed approvals must not extend access or reset consumption again.
+      if (["PAID", "SUCCEEDED"].includes(payment.status)) return payment;
+      if (payment.status !== "PENDING" || payment.provider !== "manual") {
+        throw badRequest("Only pending manual payments can be approved here.");
+      }
+      const invoice = payment.invoice;
+      if (!invoice || invoice.deletedAt || invoice.status !== "OPEN" || invoice.tenantId !== payment.tenantId ||
+          !invoice.subscriptionId || (payment.subscriptionId && payment.subscriptionId !== invoice.subscriptionId) ||
+          !payment.amount.equals(invoice.total) || !payment.amount.greaterThan(0) || payment.currency !== invoice.currency) {
+        throw badRequest("Payment does not match an open subscription invoice.");
+      }
+      const subscription = await tx.subscription.findFirst({
+        where: { id: invoice.subscriptionId, tenantId: payment.tenantId, deletedAt: null }, include: { plan: true }
+      });
+      if (!subscription || ["CANCELED", "CANCELLED", "SUSPENDED"].includes(subscription.status)) {
+        throw badRequest("This subscription cannot be activated by payment review.");
+      }
+      const now = new Date();
+      const periodEnd = nextBillingMonth(now);
+      await syncSubscriptionUsage(tx, payment.tenantId, subscription.plan, "ACTIVE", now, periodEnd);
+      await tx.subscription.updateMany({
+        where: { tenantId: payment.tenantId, id: { not: subscription.id }, deletedAt: null },
+        data: { status: "CANCELED", cancelledAt: now }
+      });
+      await tx.subscription.update({
+        where: { id: subscription.id },
         data: {
-          status: "PAID",
-          reviewedBy: actorUserId ?? null,
-          reviewedAt: now,
-          notes: input.notes ?? null
+          status: "ACTIVE", startAt: now, currentPeriodStart: now, currentPeriodEnd: periodEnd, endAt: periodEnd,
+          trialEndsAt: null, trialEndAt: null, cancelledAt: null, cancelAtPeriodEnd: false, autoRenew: false
         }
       });
-      if (payment.invoiceId) {
-        await tx.invoice.update({
-          where: { id: payment.invoiceId },
-          data: { status: "PAID", paidAt: now }
-        });
-      }
-      const subscriptionId = payment.subscriptionId ?? payment.invoice?.subscriptionId;
-      if (subscriptionId) {
-        await tx.subscription.update({
-          where: { id: subscriptionId },
-          data: { status: "ACTIVE", cancelledAt: null, cancelAtPeriodEnd: false }
-        });
-      }
+      await tx.invoice.update({ where: { id: invoice.id }, data: { status: "PAID", paidAt: now } });
+      const updated = await tx.payment.update({
+        where: { id: payment.id },
+        data: { status: "PAID", reviewedBy: reviewer.id, reviewedAt: now, notes: input.notes ?? null }
+      });
+      await tx.paymentProof.updateMany({
+        where: { tenantId: payment.tenantId, paymentId: payment.id, deletedAt: null, status: "PENDING" },
+        data: { status: "PAID" }
+      });
       await this.auditTx(tx, {
-        tenantId: payment.tenantId,
-        actorUserId,
-        action: "admin.payment_approved",
-        entityType: "Payment",
-        entityId: payment.id,
-        metadata: { notes: input.notes ?? null }
+        tenantId: payment.tenantId, actorUserId: reviewer.id, action: "admin.payment_approved",
+        entityType: "Payment", entityId: payment.id,
+        metadata: { notes: input.notes ?? null, subscriptionId: subscription.id, invoiceId: invoice.id }
       });
       return updated;
     });
   }
 
   async rejectPayment(paymentId: string, input: AdminPaymentReviewInput, actorUserId?: string | null) {
-    const payment = await prisma.payment.findFirst({ where: { id: paymentId, deletedAt: null } });
-    if (!payment) throw notFound("Payment not found");
-    return prisma.$transaction(async (tx) => {
+    return billingTransaction(async (tx) => {
+      const reviewer = actorUserId && await tx.user.findFirst({
+        where: { id: actorUserId, isSuperAdmin: true, deletedAt: null }, select: { id: true }
+      });
+      if (!reviewer) throw forbidden("Only a platform admin can reject a payment.");
+      const payment = await tx.payment.findFirst({ where: { id: paymentId, deletedAt: null } });
+      if (!payment) throw notFound("Payment not found");
+      if (payment.status === "FAILED") return payment;
+      if (payment.status !== "PENDING" || payment.provider !== "manual") throw badRequest("Only pending manual payments can be rejected here.");
       const updated = await tx.payment.update({
         where: { id: payment.id },
-        data: {
-          status: "FAILED",
-          reviewedBy: actorUserId ?? null,
-          reviewedAt: new Date(),
-          notes: input.rejectionReason ?? input.notes ?? null
-        }
+        data: { status: "FAILED", reviewedBy: reviewer.id, reviewedAt: new Date(), notes: input.rejectionReason ?? input.notes ?? null }
+      });
+      await tx.paymentProof.updateMany({
+        where: { tenantId: payment.tenantId, paymentId: payment.id, deletedAt: null, status: "PENDING" },
+        data: { status: "FAILED" }
       });
       await this.auditTx(tx, {
-        tenantId: payment.tenantId,
-        actorUserId,
-        action: "admin.payment_rejected",
-        entityType: "Payment",
-        entityId: payment.id,
-        metadata: { reason: input.rejectionReason ?? input.notes ?? null }
+        tenantId: payment.tenantId, actorUserId: reviewer.id, action: "admin.payment_rejected",
+        entityType: "Payment", entityId: payment.id, metadata: { reason: input.rejectionReason ?? input.notes ?? null }
       });
       return updated;
     });

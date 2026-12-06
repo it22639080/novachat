@@ -1,3 +1,5 @@
+import { assertAuthEmailAvailable, authEmailCooldown, enqueueAuthEmail } from "./auth-email-service.js";
+import { logger } from "../../infrastructure/logger/logger.js";
 import { prisma } from "@novachat/database";
 import type {
   ForgotPasswordInput,
@@ -102,6 +104,7 @@ export class AuthService {
   }
 
   async register(input: RegisterInput, meta: RequestMeta) {
+    assertAuthEmailAvailable();
     const existingUser = await prisma.user.findUnique({
       where: { email: input.email },
       select: { id: true }
@@ -206,6 +209,10 @@ export class AuthService {
       return { user, tenant };
     });
 
+    const emailDelivery = await enqueueAuthEmail("verify", result.user.id, emailVerificationToken).catch(() => {
+      logger.warn({ userId: result.user.id }, "Verification email could not be queued; user can resend");
+      return "unavailable" as const;
+    });
     const authUser = toAuthUser(result.user);
     const permissions = await permissionService.permissionsForRole("OWNER");
     const accessToken = tokenService.createAccessToken({
@@ -225,8 +232,9 @@ export class AuthService {
         permissions
       },
       emailVerificationRequired: true,
+      emailDelivery,
       accountStatus: result.tenant.status,
-      verificationToken: env.NODE_ENV === "production" ? null : emailVerificationToken,
+      verificationToken: emailDelivery === "development" ? emailVerificationToken : null,
       accessToken,
       refreshToken
     };
@@ -242,22 +250,23 @@ export class AuthService {
             id: true,
             email: true,
             name: true,
-            isSuperAdmin: true
+            isSuperAdmin: true,
+            deletedAt: true
           }
         }
       }
     });
 
-    if (!verificationToken || verificationToken.usedAt || verificationToken.expiresAt <= new Date()) {
+    if (!verificationToken || verificationToken.usedAt || verificationToken.expiresAt <= new Date() || verificationToken.user.deletedAt) {
       throw unauthorized("Invalid or expired email verification token");
     }
 
     const result = await prisma.$transaction(async (tx) => {
       const now = new Date();
-      await tx.emailVerificationToken.update({
-        where: { id: verificationToken.id },
-        data: { usedAt: now }
+      const claimed = await tx.emailVerificationToken.updateMany({
+        where: { id: verificationToken.id, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now }
       });
+      if (claimed.count !== 1) throw unauthorized("Invalid or expired email verification token");
       await tx.user.update({
         where: { id: verificationToken.userId },
         data: { emailVerifiedAt: now }
@@ -388,7 +397,7 @@ export class AuthService {
     });
   }
 
-  async refresh(refreshToken: string | undefined, meta: RequestMeta) {
+  async refresh(refreshToken: string | undefined, meta: RequestMeta, selectedTenantId?: string) {
     if (!refreshToken) {
       throw unauthorized("Refresh token is required");
     }
@@ -424,62 +433,72 @@ export class AuthService {
     });
 
     const authUser = toAuthUser(existingToken.user);
+    const tenants = await this.listTenants(authUser.id);
+    const activeTenant = tenants.find((tenant) =>
+      tenant.id === selectedTenantId && selectableTenantStatuses.includes(tenant.status as (typeof selectableTenantStatuses)[number])
+    ) ?? null;
     const nextRefreshToken = await createSession(existingToken.userId, meta);
-    const accessToken = tokenService.createAccessToken({ user: authUser });
+    const accessToken = tokenService.createAccessToken({
+      user: authUser,
+      ...(activeTenant ? { tenant: activeTenant } : {})
+    });
 
     return {
       user: authUser,
+      tenants,
+      activeTenant,
       accessToken,
       refreshToken: nextRefreshToken
     };
   }
 
+  async resendVerification(input: ForgotPasswordInput) {
+    assertAuthEmailAvailable();
+    if (!await authEmailCooldown("verify", input.email)) return { verificationToken: null };
+    const user = await prisma.user.findFirst({ where: { email: input.email, deletedAt: null, emailVerifiedAt: null }, select: { id: true } });
+    if (!user) return { verificationToken: null };
+    const token = tokenService.createOpaqueToken();
+    await prisma.$transaction(async tx => {
+      await tx.emailVerificationToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.emailVerificationToken.create({ data: { userId: user.id, tokenHash: tokenService.hashToken(token), expiresAt: addDays(new Date(), 1) } });
+    });
+    const delivery = await enqueueAuthEmail("verify", user.id, token).catch(() => {
+      logger.warn({ userId: user.id }, "Verification email enqueue failed");
+      return "unavailable" as const;
+    });
+    return { verificationToken: delivery === "development" ? token : null };
+  }
+
   async forgotPassword(input: ForgotPasswordInput) {
-    const user = await prisma.user.findUnique({
-      where: { email: input.email },
-      select: { id: true }
-    });
-
-    if (!user) {
-      return { resetToken: null };
-    }
-
+    assertAuthEmailAvailable();
+    if (!await authEmailCooldown("reset", input.email)) return { resetToken: null };
+    const user = await prisma.user.findFirst({ where: { email: input.email, deletedAt: null }, select: { id: true } });
+    if (!user) return { resetToken: null };
     const resetToken = tokenService.createOpaqueToken();
-    await prisma.passwordResetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: tokenService.hashToken(resetToken),
-        expiresAt: addMinutes(new Date(), env.PASSWORD_RESET_EXPIRES_IN_MINUTES)
-      }
+    await prisma.$transaction(async tx => {
+      await tx.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.passwordResetToken.create({ data: { userId: user.id, tokenHash: tokenService.hashToken(resetToken), expiresAt: addMinutes(new Date(), env.PASSWORD_RESET_EXPIRES_IN_MINUTES) } });
     });
-
-    return { resetToken: env.NODE_ENV === "production" ? null : resetToken };
+    const delivery = await enqueueAuthEmail("reset", user.id, resetToken).catch(() => {
+      logger.warn({ userId: user.id }, "Password reset email enqueue failed");
+      return "unavailable" as const;
+    });
+    return { resetToken: delivery === "development" ? resetToken : null };
   }
 
   async resetPassword(input: ResetPasswordInput) {
     const tokenHash = tokenService.hashToken(input.token);
-    const resetToken = await prisma.passwordResetToken.findUnique({
-      where: { tokenHash }
+    const passwordHash = await passwordHasher.hash(input.password);
+    await prisma.$transaction(async tx => {
+      const resetToken = await tx.passwordResetToken.findUnique({ where: { tokenHash }, include: { user: true } });
+      const now = new Date();
+      if (!resetToken || resetToken.usedAt || resetToken.expiresAt <= now || resetToken.user.deletedAt) throw unauthorized("Invalid or expired password reset token");
+      const claimed = await tx.passwordResetToken.updateMany({ where: { id: resetToken.id, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now } });
+      if (claimed.count !== 1) throw unauthorized("Invalid or expired password reset token");
+      await tx.user.update({ where: { id: resetToken.userId }, data: { passwordHash } });
+      await tx.passwordResetToken.updateMany({ where: { userId: resetToken.userId, usedAt: null }, data: { usedAt: now } });
+      await tx.refreshToken.updateMany({ where: { userId: resetToken.userId, revokedAt: null }, data: { revokedAt: now } });
     });
-
-    if (!resetToken || resetToken.usedAt || resetToken.expiresAt <= new Date()) {
-      throw unauthorized("Invalid or expired password reset token");
-    }
-
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: resetToken.userId },
-        data: { passwordHash: await passwordHasher.hash(input.password) }
-      }),
-      prisma.passwordResetToken.update({
-        where: { id: resetToken.id },
-        data: { usedAt: new Date() }
-      }),
-      prisma.refreshToken.updateMany({
-        where: { userId: resetToken.userId, revokedAt: null },
-        data: { revokedAt: new Date() }
-      })
-    ]);
   }
 
   async me(userId: string) {
@@ -592,11 +611,11 @@ export class AuthService {
             status: true,
             createdAt: true,
             subscriptions: {
-              where: { deletedAt: null },
+              where: { deletedAt: null, status: { not: "PAST_DUE" } },
               select: {
                 plan: { select: { code: true } }
               },
-              orderBy: { createdAt: "desc" },
+              orderBy: [{ startAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
               take: 1
             }
           }

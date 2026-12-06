@@ -193,8 +193,8 @@ export class CrmService {
         }
       },
       update: {
-        name: input.name ?? null,
-        email: input.email ?? null,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.email !== undefined ? { email: input.email } : {}),
         status: input.status,
         ...(input.customFields ? { customFields: input.customFields as Prisma.InputJsonValue } : {}),
         deletedAt: null

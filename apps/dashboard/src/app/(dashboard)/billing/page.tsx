@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -19,6 +20,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitl
 import { useAuth } from "@/components/auth/auth-provider";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { ApiClientError, apiClient } from "@/lib/api-client";
+import { canRenewExpiredSubscription } from "@/lib/billing-subscription";
 
 type PlanLimits = {
   whatsappAccounts: number;
@@ -36,7 +38,7 @@ type PlanLimits = {
 
 type Plan = {
   id: string;
-  code: "starter" | "business" | "professional" | "enterprise";
+  code: string;
   name: string;
   description: string | null;
   priceMonthly: number;
@@ -50,6 +52,7 @@ type Subscription = {
   status: string;
   currentPeriodStart: string;
   currentPeriodEnd: string;
+  endAt?: string | null;
   trialEndsAt: string | null;
   cancelAtPeriodEnd: boolean;
   plan: Plan;
@@ -133,17 +136,18 @@ function UsageCard({ title, used, limit, icon: Icon }: { title: string; used: nu
 }
 
 export default function BillingPage() {
-  const { activeTenant } = useAuth();
+  const { activeTenant, user, hasRole, hasPermission } = useAuth();
+  const canManageBilling = Boolean(user?.isSuperAdmin || (hasRole(["OWNER", "ADMIN"]) && hasPermission("tenant.manage")));
   const tenantId = activeTenant?.id;
   const [plans, setPlans] = React.useState<Plan[]>([]);
   const [subscription, setSubscription] = React.useState<Subscription>(null);
   const [invoices, setInvoices] = React.useState<Invoice[]>([]);
   const [usage, setUsage] = React.useState<BillingUsage | null>(null);
-  const [selectedPlan, setSelectedPlan] = React.useState<Plan["code"]>("business");
-  const [provider, setProvider] = React.useState<"manual" | "stripe" | "payhere">("manual");
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const canRenew = canRenewExpiredSubscription(subscription);
+  const hasCurrentAccess = Boolean(subscription && ["TRIAL", "TRIALING", "ACTIVE"].includes(subscription.status) && !canRenew);
 
   const loadBilling = React.useCallback(async () => {
     if (!tenantId) {
@@ -164,7 +168,6 @@ export default function BillingPage() {
       setSubscription(subscriptionResult);
       setInvoices(invoiceResult.items);
       setUsage(usageResult);
-      setSelectedPlan((subscriptionResult?.plan.code as Plan["code"]) ?? "business");
       setNotice(null);
     } catch (error) {
       setNotice(errorText(error));
@@ -177,23 +180,8 @@ export default function BillingPage() {
     void loadBilling();
   }, [loadBilling]);
 
-  async function subscribe(planCode: Plan["code"]) {
-    if (!tenantId) return;
-    setSaving(true);
-    try {
-      const endpoint = subscription ? "/billing/upgrade" : "/billing/subscribe";
-      await apiClient.post(endpoint, { planCode, provider, trialDays: subscription ? 0 : 14 }, { tenantId });
-      setNotice(subscription ? "Plan updated. Usage limits were synced." : "Subscription started with a trial period.");
-      await loadBilling();
-    } catch (error) {
-      setNotice(errorText(error));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function cancelSubscription() {
-    if (!tenantId) return;
+    if (!tenantId || !canManageBilling) return;
     setSaving(true);
     try {
       await apiClient.post("/billing/cancel", { cancelAtPeriodEnd: true, reason: "Requested from dashboard" }, { tenantId });
@@ -211,9 +199,9 @@ export default function BillingPage() {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <Badge variant="neutral" className="mb-3">Subscription billing</Badge>
-          <h1 className="text-3xl font-semibold tracking-tight">Billing</h1>
+          <PageTitle className="text-3xl font-semibold tracking-tight">Billing</PageTitle>
           <p className="mt-2 max-w-3xl text-muted-foreground">
-            Manage plans, invoices, usage limits, trials, upgrades, and payment-provider placeholders for the active tenant.
+            View your subscription, expiry date, invoices, and usage. Renewals are handled by our team after bank transfer.
           </p>
         </div>
         <Button variant="outline" onClick={() => void loadBilling()} disabled={loading || saving}>
@@ -222,6 +210,7 @@ export default function BillingPage() {
       </motion.div>
 
       {notice ? <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">{notice}</div> : null}
+      {canRenew ? <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">Your subscription has expired. Contact support for bank transfer details. Our team will renew your access after confirming payment.</p> : null}
 
       {loading ? (
         <div className="grid gap-4 lg:grid-cols-3">
@@ -241,32 +230,25 @@ export default function BillingPage() {
                 {subscription ? (
                   <div className="grid gap-4 md:grid-cols-4">
                     <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Plan</p><p className="mt-1 text-xl font-semibold">{subscription.plan.name}</p></div>
-                    <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Status</p><p className="mt-1 text-xl font-semibold">{subscription.status}</p></div>
-                    <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Renews</p><p className="mt-1 text-xl font-semibold">{formatDate(subscription.currentPeriodEnd)}</p></div>
+                    <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Status</p><p className="mt-1 text-xl font-semibold">{canRenew ? "EXPIRED" : subscription.status}</p></div>
+                    <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Period ends</p><p className="mt-1 text-xl font-semibold">{formatDate(subscription.endAt ?? subscription.currentPeriodEnd)}</p></div>
                     <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Trial ends</p><p className="mt-1 text-xl font-semibold">{formatDate(subscription.trialEndsAt)}</p></div>
                   </div>
                 ) : (
-                  <EmptyState icon={CreditCard} title="No subscription yet" description="Choose a plan below to start a tenant subscription." />
+                  <EmptyState icon={CreditCard} title="No subscription yet" description="Contact support to arrange your subscription and bank transfer." />
                 )}
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader>
-                <CardTitle>Payment method</CardTitle>
-                <CardDescription>Provider integrations are placeholders for this phase.</CardDescription>
+                <CardTitle>Pay by bank transfer</CardTitle>
+                <CardDescription>Contact support for bank details and the amount due. Send your business name and transfer reference after payment. Our team will verify the transfer and renew your subscription.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={provider} onChange={(event) => setProvider(event.target.value as typeof provider)}>
-                  <option value="manual">Manual invoice</option>
-                  <option value="stripe">Stripe placeholder</option>
-                  <option value="payhere">PayHere placeholder</option>
-                </select>
-                <Button variant="outline" className="w-full" disabled>
-                  <WalletCards className="h-4 w-4" /> Add payment method
-                </Button>
-                {subscription ? (
-                  <Button variant="outline" className="w-full" onClick={() => void cancelSubscription()} disabled={saving || subscription.cancelAtPeriodEnd}>
+                <p className="text-sm text-muted-foreground">Access updates after an administrator confirms your renewal. There are no automatic charges.</p>
+                {subscription && hasCurrentAccess && canManageBilling ? (
+                  <Button variant="outline" className="w-full" onClick={() => void cancelSubscription()} disabled={!canManageBilling || saving || subscription.cancelAtPeriodEnd}>
                     Cancel at period end
                   </Button>
                 ) : null}
@@ -290,14 +272,14 @@ export default function BillingPage() {
           <Card>
             <CardHeader>
               <CardTitle>Pricing plans</CardTitle>
-              <CardDescription>Upgrade or downgrade the tenant plan. Limits sync immediately after change.</CardDescription>
+              <CardDescription>Contact support to request a plan change or renewal. An administrator updates your plan after confirming your bank transfer.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 xl:grid-cols-4">
               {plans.map((plan) => (
                 <div key={plan.id} className={`rounded-lg border p-4 ${subscription?.plan.code === plan.code ? "border-primary bg-primary/5" : ""}`}>
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-lg font-semibold">{plan.name}</h3>
-                    {subscription?.plan.code === plan.code ? <Badge variant="success">Current</Badge> : null}
+                    {subscription?.plan.code === plan.code ? <Badge variant={canRenew ? "warning" : "success"}>{subscription.status === "PAST_DUE" ? "Payment pending" : canRenew ? "Expired" : hasCurrentAccess ? "Current" : subscription.status}</Badge> : null}
                   </div>
                   <p className="mt-1 min-h-10 text-sm text-muted-foreground">{plan.description}</p>
                   <p className="mt-4 text-3xl font-semibold">{money(plan)}<span className="text-sm font-normal text-muted-foreground">/mo</span></p>
@@ -308,9 +290,6 @@ export default function BillingPage() {
                     <p><CheckCircle2 className="mr-2 inline h-4 w-4 text-emerald-500" />{plan.limits.monthlyCampaignSends.toLocaleString()} campaign sends</p>
                     <p><PlugZap className="mr-2 inline h-4 w-4 text-primary" />{plan.limits.integrations ? "Integrations included" : "Core integrations only"}</p>
                   </div>
-                  <Button className="mt-5 w-full" variant={subscription?.plan.code === plan.code ? "outline" : "default"} onClick={() => void subscribe(plan.code)} disabled={saving || subscription?.plan.code === plan.code}>
-                    {subscription ? "Switch plan" : "Start trial"}
-                  </Button>
                 </div>
               ))}
             </CardContent>
@@ -319,7 +298,7 @@ export default function BillingPage() {
           <Card>
             <CardHeader>
               <CardTitle>Invoices</CardTitle>
-              <CardDescription>Generated subscription invoices and placeholder payment records.</CardDescription>
+              <CardDescription>Your recorded subscription invoices. Contact support for a bank transfer receipt.</CardDescription>
             </CardHeader>
             <CardContent>
               {invoices.length ? (
@@ -348,7 +327,7 @@ export default function BillingPage() {
                   </table>
                 </div>
               ) : (
-                <EmptyState icon={FileText} title="No invoices yet" description="Invoices are generated when a tenant subscribes or changes plan." />
+                <EmptyState icon={FileText} title="No invoices yet" description="Any recorded invoices will appear here. Contact support for payment records." />
               )}
             </CardContent>
           </Card>

@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import {
   adminAnnouncementSchema,
   adminChangePlanSchema,
+  adminRenewSubscriptionSchema,
   adminFeatureFlagsSchema,
   adminListQuerySchema,
   adminPaymentParamSchema,
@@ -87,6 +88,18 @@ export class AdminPlatformController {
   async changeUserPlan(req: Request, res: Response) {
     const { id } = adminUserParamSchema.parse(req.params);
     sendSuccess(res, await adminPlatformService.changeUserPlan(id, adminChangePlanSchema.parse(req.body), req.user?.id ?? null));
+  }
+
+  async tenantSubscription(req: Request, res: Response) {
+    const { tenantId } = adminTenantParamSchema.parse(req.params);
+    sendSuccess(res, await adminPlatformService.tenantSubscription(tenantId));
+  }
+
+  async renewTenantSubscription(req: Request, res: Response) {
+    const { tenantId } = adminTenantParamSchema.parse(req.params);
+    sendSuccess(res, await adminPlatformService.renewTenantSubscription(
+      tenantId, adminRenewSubscriptionSchema.parse(req.body), req.user?.id ?? null
+    ));
   }
 
   async addUserUsageCredits(req: Request, res: Response) {

@@ -1,3 +1,4 @@
+import { fetchPublicWebsite, validatePublicWebsite } from "../../infrastructure/http/public-website.js";
 import { prisma, Prisma } from "@novachat/database";
 import type {
   CreateKnowledgeDocumentInput,
@@ -124,6 +125,8 @@ export class KnowledgeService {
     if (input.sourceType !== "URL" && !input.contentBase64 && !input.contentText) {
       throw badRequest("Document content is required for file uploads");
     }
+
+    if (input.sourceType === "URL" && input.sourceUrl) await validatePublicWebsite(input.sourceUrl);
 
     const fileBuffer = input.contentBase64 ? Buffer.from(input.contentBase64, "base64") : null;
     const document = await prisma.knowledgeBaseDocument.create({
@@ -430,7 +433,7 @@ export class KnowledgeService {
     }
   }
 
-  async semanticSearch(tenantId: string, query: string, topK = 5) {
+  async semanticSearch(tenantId: string, query: string, topK = 5, documentIds?: string[]) {
     const { embedding } = await embeddingProvider.embed(query);
     const vector = vectorLiteral(embedding);
     const rows = await prisma.$queryRawUnsafe<SearchRow[]>(
@@ -446,6 +449,8 @@ export class KnowledgeService {
         FROM "KnowledgeBaseChunk" c
         INNER JOIN "KnowledgeBaseDocument" d ON d."id" = c."documentId"
         WHERE c."tenantId" = $2
+          AND d."tenantId" = $2
+          AND ($4::uuid[] IS NULL OR c."documentId" = ANY($4::uuid[]))
           AND c."deletedAt" IS NULL
           AND c."embedding" IS NOT NULL
           AND d."deletedAt" IS NULL
@@ -455,7 +460,8 @@ export class KnowledgeService {
       `,
       vector,
       tenantId,
-      topK
+      topK,
+      documentIds?.length ? documentIds : null
     );
 
     return rows.map(serializeSearchRow);
@@ -518,17 +524,7 @@ export class KnowledgeService {
       throw badRequest("sourceUrl is required");
     }
 
-    const response = await fetch(sourceUrl, {
-      headers: {
-        "user-agent": "NovaChatAI-KnowledgeBot/1.0"
-      }
-    });
-
-    if (!response.ok) {
-      throw badRequest(`Website source returned ${response.status}`);
-    }
-
-    const html = await response.text();
+    const html = await fetchPublicWebsite(sourceUrl);
     return html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ")

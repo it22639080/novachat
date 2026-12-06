@@ -19,11 +19,7 @@ export function tenantContext(req: Request, _res: Response, next: NextFunction) 
     const tenantId = paramTenantId ?? headerTenantId ?? req.tenant?.id;
     const parsed = tenantIdParamSchema.parse({ tenantId });
 
-    if (req.tenant?.id === parsed.tenantId) {
-      next();
-      return;
-    }
-
+    // A token identifies a workspace; membership, role and approval may have changed since issuance.
     const role = await tenantAccessService.assertTenantAccess(req.user, parsed.tenantId);
     const tenant = await prisma.tenant.findFirst({
       where: { id: parsed.tenantId, deletedAt: null },
@@ -47,6 +43,13 @@ export function tenantContext(req: Request, _res: Response, next: NextFunction) 
       role,
       permissions: []
     };
+
+    // Device preferences affect only the authenticated user's phone, never workspace settings.
+    const personalPushPreference = req.method === "POST" && ["/push/status", "/push/subscribe"].includes(req.route?.path);
+    // Read-only is a role boundary, including if an old token claimed write permissions.
+    if (!req.user.isSuperAdmin && role === "VIEWER" && !personalPushPreference && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+      throw forbidden("Viewer access is read-only.");
+    }
 
     next();
   })().catch(next);

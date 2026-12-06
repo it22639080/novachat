@@ -12,6 +12,8 @@ import { notFound, paymentRequired } from "../../shared/errors/app-error.js";
 import { logger } from "../../infrastructure/logger/logger.js";
 import { costLimitReached, evaluateAllowance, usageRatio, warningThresholdsCrossed } from "../usage/usage-policy.js";
 
+import { assertSubscriptionAccess } from "./subscription-billing.js";
+
 type Tx = Prisma.TransactionClient;
 
 type Reservation = {
@@ -276,6 +278,7 @@ export class UsageService {
   async reserveAiReply(tenantId: string): Promise<Reservation & { modelName: string }> {
     return prisma.$transaction(
       async (tx) => {
+        await assertSubscriptionAccess(tenantId, tx);
         const { limit, counter, credit } = await this.ensureUsageState(tenantId, tx);
         const modelName = normalizeModelName(limit.currentAiModel);
 
@@ -495,6 +498,7 @@ export class UsageService {
   async reserveWhatsappMessage(tenantId: string): Promise<Reservation> {
     return prisma.$transaction(
       async (tx) => {
+        await assertSubscriptionAccess(tenantId, tx);
         const { limit, counter, credit } = await this.ensureUsageState(tenantId, tx);
 
         if (counter.whatsappDisabledDueToLimit) {

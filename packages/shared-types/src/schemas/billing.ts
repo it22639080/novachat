@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { paginationQuerySchema } from "./pagination.js";
 
-export const billingPlanCodeSchema = z.enum(["starter", "business", "professional", "enterprise"]);
+export const billingPlanCodeSchema = z.string().trim().min(2).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 export const subscriptionStatusSchema = z.enum([
   "TRIAL",
   "TRIALING",
@@ -30,6 +30,7 @@ export const planLimitsSchema = z.object({
   teamMembers: z.coerce.number().int().min(1).max(100_000),
   aiMonthlyReplies: z.coerce.number().int().min(0).max(100_000_000),
   monthlyConversations: z.coerce.number().int().min(0).max(100_000_000),
+  monthlyMessages: z.coerce.number().int().min(0).max(200_000_000).optional(),
   monthlyCampaignSends: z.coerce.number().int().min(0).max(100_000_000),
   knowledgeBaseStorageMb: z.coerce.number().int().min(0).max(10_000_000),
   chatbots: z.coerce.number().int().min(0).max(100_000),

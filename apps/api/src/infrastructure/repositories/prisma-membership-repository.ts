@@ -19,7 +19,10 @@ export class PrismaMembershipRepository implements MembershipRepository {
         userId,
         tenantId,
         status: "ACTIVE",
+        deletedAt: null,
+        user: { deletedAt: null },
         tenant: {
+          deletedAt: null,
           status: { in: [...visibleTenantStatuses] }
         }
       },
@@ -44,7 +47,9 @@ export class PrismaMembershipRepository implements MembershipRepository {
       where: {
         userId,
         status: "ACTIVE",
+        deletedAt: null,
         tenant: {
+          deletedAt: null,
           status: { in: [...visibleTenantStatuses] }
         }
       },
@@ -58,7 +63,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
             status: true,
             subscriptions: {
               where: {
-                deletedAt: null
+                deletedAt: null, status: { not: "PAST_DUE" }
               },
               select: {
                 plan: {
@@ -67,9 +72,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
                   }
                 }
               },
-              orderBy: {
-                createdAt: "desc"
-              },
+              orderBy: [{ startAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
               take: 1
             },
             createdAt: true
@@ -97,6 +100,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
   async listAllTenantsForPlatformAdmin(): Promise<TenantSummary[]> {
     const tenants = await prisma.tenant.findMany({
       where: {
+        deletedAt: null,
         status: { in: [...visibleTenantStatuses] }
       },
       select: {
@@ -106,7 +110,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
         status: true,
         subscriptions: {
           where: {
-            deletedAt: null
+            deletedAt: null, status: { not: "PAST_DUE" }
           },
           select: {
             plan: {
@@ -115,9 +119,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
               }
             }
           },
-          orderBy: {
-            createdAt: "desc"
-          },
+          orderBy: [{ startAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
           take: 1
         },
         createdAt: true
@@ -142,6 +144,7 @@ export class PrismaMembershipRepository implements MembershipRepository {
     const count = await prisma.tenant.count({
       where: {
         id: tenantId,
+        deletedAt: null,
         status: { in: [...visibleTenantStatuses] }
       }
     });

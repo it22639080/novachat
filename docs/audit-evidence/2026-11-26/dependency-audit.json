@@ -1,0 +1,765 @@
+{
+  "date": "2026-11-26",
+  "command": "corepack pnpm audit --prod --json",
+  "counts": {
+    "info": 0,
+    "low": 0,
+    "moderate": 18,
+    "high": 24,
+    "critical": 5
+  },
+  "advisories": [
+    {
+      "module_name": "postcss",
+      "severity": "moderate",
+      "title": "PostCSS has XSS via Unescaped </style> in its CSS Stringify Output",
+      "vulnerable_versions": "<8.5.10",
+      "patched_versions": ">=8.5.10",
+      "url": "https://github.com/advisories/GHSA-qx2v-qp2m-jg93",
+      "findings": [
+        {
+          "version": "8.4.31",
+          "paths": [
+            "apps__dashboard>next>postcss"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "sharp",
+      "severity": "high",
+      "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591",
+      "vulnerable_versions": "<0.35.0",
+      "patched_versions": ">=0.35.0",
+      "url": "https://github.com/advisories/GHSA-f88m-g3jw-g9cj",
+      "findings": [
+        {
+          "version": "0.34.5",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>sharp"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "postcss",
+      "severity": "high",
+      "title": "PostCSS: Arbitrary file read and information disclosure via attacker-controlled sourceMappingURL in CSS comments",
+      "vulnerable_versions": "<=8.5.11",
+      "patched_versions": ">=8.5.12",
+      "url": "https://github.com/advisories/GHSA-6g55-p6wh-862q",
+      "findings": [
+        {
+          "version": "8.4.31",
+          "paths": [
+            "apps__dashboard>next>postcss"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "postcss",
+      "severity": "moderate",
+      "title": "PostCSS: incomplete fix of GHSA-6g55-p6wh-862q — attacker-controlled sourceMappingURL reads arbitrary .map files when `from` is unset",
+      "vulnerable_versions": "<=8.5.22",
+      "patched_versions": ">=8.5.23",
+      "url": "https://github.com/advisories/GHSA-fxqj-rqcc-2cmp",
+      "findings": [
+        {
+          "version": "8.4.31",
+          "paths": [
+            "apps__dashboard>next>postcss"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "nanoid",
+      "severity": "high",
+      "title": "nanoid: custom generators can loop indefinitely when size is zero",
+      "vulnerable_versions": "<3.3.18",
+      "patched_versions": ">=3.3.18",
+      "url": "https://github.com/advisories/GHSA-2v37-7h3g-55p8",
+      "findings": [
+        {
+          "version": "3.3.16",
+          "paths": [
+            "apps__dashboard>next>postcss>nanoid"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "postcss",
+      "severity": "high",
+      "title": "PostCSS: Path Traversal in Previous Source Map Auto-Loading (sourceMappingURL) leads to Arbitrary .map File Disclosure",
+      "vulnerable_versions": "<=8.5.17",
+      "patched_versions": ">=8.5.18",
+      "url": "https://github.com/advisories/GHSA-r28c-9q8g-f849",
+      "findings": [
+        {
+          "version": "8.4.31",
+          "paths": [
+            "apps__dashboard>next>postcss"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "deepmerge-ts",
+      "severity": "high",
+      "title": "DeepmergeTS has stack exhaustion when merging recursive object graphs",
+      "vulnerable_versions": "<8.0.0",
+      "patched_versions": ">=8.0.0",
+      "url": "https://github.com/advisories/GHSA-ggr8-5vv4-36mx",
+      "findings": [
+        {
+          "version": "7.1.5",
+          "paths": [
+            "packages__database>@prisma/client>prisma>@prisma/config>deepmerge-ts"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "qs",
+      "severity": "moderate",
+      "title": "qs array-limit bypass via bracket-key comma parsing",
+      "vulnerable_versions": ">=6.14.2 <=6.15.3",
+      "patched_versions": ">=6.16.0",
+      "url": "https://github.com/advisories/GHSA-x5fp-wj9c-mxmx",
+      "findings": [
+        {
+          "version": "6.15.3",
+          "paths": [
+            "apps__api>express>qs"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "qs",
+      "severity": "moderate",
+      "title": "qs: Denial of Service via Attacker Controlled isBuffer",
+      "vulnerable_versions": ">=2.2.5 <6.16.0",
+      "patched_versions": ">=6.16.0",
+      "url": "https://github.com/advisories/GHSA-4mjr-xmp4-gh2g",
+      "findings": [
+        {
+          "version": "6.15.3",
+          "paths": [
+            "apps__api>express>qs"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "critical",
+      "title": "Next.js: Unauthenticated Remote Code Execution on windows-hosted servers",
+      "vulnerable_versions": ">=13.4.0 <15.5.24",
+      "patched_versions": ">=15.5.24",
+      "url": "https://github.com/advisories/GHSA-p293-qw3h-jr36",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "sharp",
+      "severity": "high",
+      "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545",
+      "vulnerable_versions": "<0.35.4",
+      "patched_versions": ">=0.35.4",
+      "url": "https://github.com/advisories/GHSA-rgj7-g3m4-5g8c",
+      "findings": [
+        {
+          "version": "0.34.5",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>sharp"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "critical",
+      "title": "Next.js: Unauthenticated Remote Code Execution in Image Optimization API when AVIF files are used",
+      "vulnerable_versions": ">=10.0.0 <15.5.24",
+      "patched_versions": ">=15.5.24",
+      "url": "https://github.com/advisories/GHSA-2xp9-vwfh-vxw4",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "engine.io",
+      "severity": "high",
+      "title": "Socket.IO: Engine.IO Protocol Revision Mismatch DoS",
+      "vulnerable_versions": ">=6.6.0 <6.6.10",
+      "patched_versions": ">=6.6.10",
+      "url": "https://github.com/advisories/GHSA-2gc4-cqfq-p2gv",
+      "findings": [
+        {
+          "version": "6.6.9",
+          "paths": [
+            "apps__api>socket.io>engine.io"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "moderate",
+      "title": "Axios: Prototype pollution gadget in fetch adapter can alter outbound requests",
+      "vulnerable_versions": ">=1.7.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-vh66-26gq-q6x8",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "moderate",
+      "title": "Axios: Prototype-Pollution Gadget in the Default Instance Allows Inherited Object.prototype.method to Override HTTP Method",
+      "vulnerable_versions": ">=1.0.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-9fr6-4gfg-395g",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: ReDoS in fromDataURI data: URL parser freezes the Node event loop (DoS)",
+      "vulnerable_versions": ">=1.16.1 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-c29m-xwm3-cm6r",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: ReDoS (O(N²)) in shouldBypassProxy host normalization, reachable via untrusted redirect Location",
+      "vulnerable_versions": ">=1.15.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-mghh-pgcx-3jjj",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: Prototype Pollution Gadget in axios toFormData Options",
+      "vulnerable_versions": ">=1.15.1 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-x97p-jq2g-jp4f",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: HTTP/2 adapter bypasses configured DNS lookup and proxy controls",
+      "vulnerable_versions": ">=1.13.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-3pq3-5fj3-cg6v",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: Denial of Service via Unhandled 'error' Event in HTTP/2 ClientHttp2Session Initialization",
+      "vulnerable_versions": ">=1.13.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-542g-h47m-68v8",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "moderate",
+      "title": "Axios: Header Injection via Inherited headers After Minimal Interceptor",
+      "vulnerable_versions": ">=1.0.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-j8rh-479h-cp32",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "moderate",
+      "title": "Axios: Fetch Adapter Header Injection via Inherited FormData getHeaders",
+      "vulnerable_versions": ">=1.12.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-4hqw-qxg8-jxx2",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: Node HTTP adapter prototype-pollution gadget allows request socket hijack via inherited createConnection",
+      "vulnerable_versions": ">=1.15.2 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-m8m8-qj5v-23w3",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "moderate",
+      "title": "Axios: CIDR-form NO_PROXY entries are ignored, causing proxy exclusion bypass for internal IP ranges",
+      "vulnerable_versions": ">=1.15.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-44g4-m2mj-wpvx",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "axios",
+      "severity": "high",
+      "title": "Axios: maxRedirects: 0 is not enforced by the fetch adapter, allowing redirect-based SSRF",
+      "vulnerable_versions": ">=1.17.0 <1.20.0",
+      "patched_versions": ">=1.20.0",
+      "url": "https://github.com/advisories/GHSA-r4gj-5m52-g5wh",
+      "findings": [
+        {
+          "version": "1.18.1",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "source-map-js",
+      "severity": "high",
+      "title": "source-map-js allows event-loop denial of service through indexed source-map section offsets",
+      "vulnerable_versions": ">=1.0.0 <1.2.2",
+      "patched_versions": ">=1.2.2",
+      "url": "https://github.com/advisories/GHSA-68fv-2mgg-jv7q",
+      "findings": [
+        {
+          "version": "1.2.1",
+          "paths": [
+            "apps__dashboard>next>postcss>source-map-js"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "proxy-addr",
+      "severity": "critical",
+      "title": "proxy-addr vulnerable to IP spoofing via IPv4-mapped IPv6 trust subnet",
+      "vulnerable_versions": ">=1.1.0 <2.0.8",
+      "patched_versions": ">=2.0.8",
+      "url": "https://github.com/advisories/GHSA-jqcg-44mw-7w3h",
+      "findings": [
+        {
+          "version": "2.0.7",
+          "paths": [
+            "apps__api>express>proxy-addr"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "compression",
+      "severity": "high",
+      "title": "compression vulnerable to Denial of Service via memory leak on premature response close",
+      "vulnerable_versions": "<1.8.2",
+      "patched_versions": ">=1.8.2",
+      "url": "https://github.com/advisories/GHSA-vc2v-76pw-4v95",
+      "findings": [
+        {
+          "version": "1.8.1",
+          "paths": [
+            "apps__api>compression"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "sharp",
+      "severity": "high",
+      "title": "sharp : Vulnerability in librsvg dependency CVE-2026-96889",
+      "vulnerable_versions": "<0.35.5",
+      "patched_versions": ">=0.35.5",
+      "url": "https://github.com/advisories/GHSA-wq5f-xc86-pv6w",
+      "findings": [
+        {
+          "version": "0.34.5",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>sharp"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "shell-quote",
+      "severity": "critical",
+      "title": "shell-quote: `quote()` command injection via a line terminator in a token after a `{ comment }` token",
+      "vulnerable_versions": ">=1.8.4 <1.11.0",
+      "patched_versions": ">=1.11.0",
+      "url": "https://github.com/advisories/GHSA-pqg4-j6r4-53mv",
+      "findings": [
+        {
+          "version": "1.9.0",
+          "paths": [
+            "apps__api>concurrently>shell-quote"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "moderate",
+      "title": "Next.js has cache poisoning of SSG and ISR pages in self-hosted applications",
+      "vulnerable_versions": ">=15.0.0 <15.5.27",
+      "patched_versions": ">=15.5.27",
+      "url": "https://github.com/advisories/GHSA-4jqv-mc3x-m676",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "moderate",
+      "title": "Next.js has cache poisoning in SSG/ISR rendering that leads to cross-user content substitution and persistent denial of service",
+      "vulnerable_versions": ">=15.0.0 <15.5.27",
+      "patched_versions": ">=15.5.27",
+      "url": "https://github.com/advisories/GHSA-mcj8-r9mp-w47p",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "music-metadata",
+      "severity": "moderate",
+      "title": "music-metadata: MP4 stsd sample-entry size==0 causes a synchronous infinite loop (DoS) — unreleased regression on master",
+      "vulnerable_versions": "<11.16.0",
+      "patched_versions": ">=11.16.0",
+      "url": "https://github.com/advisories/GHSA-f94x-6692-553q",
+      "findings": [
+        {
+          "version": "11.14.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>music-metadata"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "music-metadata",
+      "severity": "moderate",
+      "title": "music-metadata: EBML parser trusts element lengths, allowing memory exhaustion or process abort",
+      "vulnerable_versions": "<11.16.0",
+      "patched_versions": ">=11.16.0",
+      "url": "https://github.com/advisories/GHSA-5gfj-9q3v-qfp3",
+      "findings": [
+        {
+          "version": "11.14.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>music-metadata"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "music-metadata",
+      "severity": "moderate",
+      "title": "music-metadata: uncatchable process crash parsing a crafted `.dsf` (residual of GHSA-v6c2-xwv6-8xf7)",
+      "vulnerable_versions": "<=11.14.0",
+      "patched_versions": ">=11.15.0",
+      "url": "https://github.com/advisories/GHSA-8j4c-6x6g-rq3j",
+      "findings": [
+        {
+          "version": "11.14.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>music-metadata"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "follow-redirects",
+      "severity": "high",
+      "title": "follow-redirects array-form headers bypass cross-origin credential stripping",
+      "vulnerable_versions": ">=1.16.0 <1.16.1",
+      "patched_versions": ">=1.16.1",
+      "url": "https://github.com/advisories/GHSA-q3jh-wrc6-jgq8",
+      "findings": [
+        {
+          "version": "1.16.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios>follow-redirects"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "follow-redirects",
+      "severity": "high",
+      "title": "follow-redirects sensitiveHeaders regex escaping can expose credential headers",
+      "vulnerable_versions": ">=1.16.0 <1.16.1",
+      "patched_versions": ">=1.16.1",
+      "url": "https://github.com/advisories/GHSA-8r9p-f939-6h3c",
+      "findings": [
+        {
+          "version": "1.16.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios>follow-redirects"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "critical",
+      "title": "Next.js: Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used",
+      "vulnerable_versions": ">=10.0.0 <=15.5.27",
+      "patched_versions": ">=15.5.28",
+      "url": "https://github.com/advisories/GHSA-2464-fhr4-w9xw",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "high",
+      "title": "Next.js: Denial of Service in App Router using Server Actions",
+      "vulnerable_versions": ">=13.0.0 <=15.5.27",
+      "patched_versions": ">=15.5.28",
+      "url": "https://github.com/advisories/GHSA-p3m5-59mp-jv5r",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "zod",
+      "severity": "high",
+      "title": "Zod can exhaust memory while validating oversized constrained collections",
+      "vulnerable_versions": "<4.6.6",
+      "patched_versions": ">=4.6.6",
+      "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+      "findings": [
+        {
+          "version": "3.25.76",
+          "paths": [
+            "apps__api>zod"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "body-parser",
+      "severity": "high",
+      "title": "body-parser vulnerable to Denial of Service via trailing bytes after a compressed request body",
+      "vulnerable_versions": "<1.20.9",
+      "patched_versions": ">=1.20.9",
+      "url": "https://github.com/advisories/GHSA-27r3-jxmh-p828",
+      "findings": [
+        {
+          "version": "1.20.6",
+          "paths": [
+            "apps__api>express>body-parser"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "qs",
+      "severity": "moderate",
+      "title": "qs : qs.stringify with arrayFormat 'comma' throws an uncaught TypeError on array elements carrying a non-callable own toString (DoS)",
+      "vulnerable_versions": ">=6.7.0 <=6.16.0",
+      "patched_versions": ">=6.16.1",
+      "url": "https://github.com/advisories/GHSA-6pq8-jhm2-2vcw",
+      "findings": [
+        {
+          "version": "6.15.3",
+          "paths": [
+            "apps__api>express>qs"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "follow-redirects",
+      "severity": "high",
+      "title": "follow-redirects: Cross-realm sensitiveHeaders arrays are discarded and custom credentials can follow redirects",
+      "vulnerable_versions": ">=1.16.0 <=1.16.1",
+      "patched_versions": ">=1.16.2",
+      "url": "https://github.com/advisories/GHSA-mrwp-f3q8-3g9p",
+      "findings": [
+        {
+          "version": "1.16.0",
+          "paths": [
+            "apps__api>@whiskeysockets/baileys>axios>follow-redirects"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "effect",
+      "severity": "high",
+      "title": "Effect: ReDoS in Schema.TemplateLiteral compiled regex",
+      "vulnerable_versions": "<=3.22.0",
+      "patched_versions": ">=3.22.1",
+      "url": "https://github.com/advisories/GHSA-7589-6fvf-x4pw",
+      "findings": [
+        {
+          "version": "3.21.0",
+          "paths": [
+            "packages__database>@prisma/client>prisma>@prisma/config>effect"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "moderate",
+      "title": "Next.js: SVG rejection bypass in the image optimization",
+      "vulnerable_versions": ">=15.0.0 <=15.5.28",
+      "patched_versions": ">=15.5.29",
+      "url": "https://github.com/advisories/GHSA-7qx7-33qx-rqx2",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "moderate",
+      "title": "Next.js: HttpOnly cookie exposure through internal response header on Next.js Edge runtime routes",
+      "vulnerable_versions": ">=15.0.0 <=15.5.28",
+      "patched_versions": ">=15.5.29",
+      "url": "https://github.com/advisories/GHSA-f3mh-rxg3-f5g2",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    },
+    {
+      "module_name": "next",
+      "severity": "moderate",
+      "title": "Next.js: Cross-client response injection and disclosure in self-hosted Next.js applications forwarding fetched responses",
+      "vulnerable_versions": "<=15.5.28",
+      "patched_versions": ">=15.5.29",
+      "url": "https://github.com/advisories/GHSA-pc58-hwjq-p385",
+      "findings": [
+        {
+          "version": "15.5.21",
+          "paths": [
+            "apps__dashboard>next"
+          ]
+        }
+      ]
+    }
+  ]
+}

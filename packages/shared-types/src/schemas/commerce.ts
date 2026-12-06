@@ -27,6 +27,8 @@ export const productInputSchema = z.object({
   categoryId: z.string().uuid().nullable().optional(),
   categoryName: z.string().trim().min(1).max(100).optional(),
   sku: z.string().trim().min(1).max(80).optional(),
+  color: z.string().trim().max(60).nullable().optional(),
+  size: z.string().trim().max(40).nullable().optional(),
   name: z.string().trim().min(1).max(180),
   description: z.string().trim().max(3000).optional(),
   price: z.coerce.number().min(0).max(999999999),
@@ -37,9 +39,26 @@ export const productInputSchema = z.object({
   images: z.array(productImageInputSchema).max(12).default([])
 });
 
-export const productUpdateSchema = productInputSchema.partial();
+export const productUpdateSchema = productInputSchema.partial().extend({
+  expectedStockQuantity: z.coerce.number().int().min(0).optional(),
+  stockReason: z.string().trim().min(1).max(500).optional()
+});
+
+export const stockMovementsQuerySchema = paginationQuerySchema;
+export const stockAdjustmentSchema = z.object({
+  requestId: z.string().uuid(),
+  quantity: z.coerce.number().int().min(-1000000).max(1000000).refine(value => value !== 0, "Enter a non-zero stock adjustment."),
+  reason: z.string().trim().min(1).max(500)
+});
+export const orderRestockSchema = z.object({
+  requestId: z.string().uuid(),
+  reason: z.string().trim().min(1).max(500),
+  items: z.array(z.object({ itemId: z.string().uuid(), quantity: z.coerce.number().int().min(1).max(999) })).min(1).max(80)
+}).refine(value => new Set(value.items.map(item => item.itemId)).size === value.items.length, "Each item may appear only once.");
 
 export const productsQuerySchema = paginationQuerySchema.extend({
+  color: z.string().trim().min(1).max(60).optional(),
+  size: z.string().trim().min(1).max(40).optional(),
   categoryId: z.string().uuid().optional(),
   status: productStatusSchema.optional(),
   isActive: z.coerce.boolean().optional(),
@@ -96,7 +115,8 @@ export const orderStatusUpdateSchema = z.object({
 });
 
 export const orderConfirmationSchema = z.object({
-  channel: z.enum(["SIMULATOR", "WHATSAPP"]).default("SIMULATOR"),
+  channel: z.enum(["SIMULATOR", "WHATSAPP"]).default("WHATSAPP"),
+  conversationId: z.string().uuid().optional(),
   message: z.string().trim().max(2000).optional()
 });
 
@@ -124,3 +144,6 @@ export type OrdersQuery = z.infer<typeof ordersQuerySchema>;
 export type OrderStatusUpdateInput = z.infer<typeof orderStatusUpdateSchema>;
 export type OrderConfirmationInput = z.infer<typeof orderConfirmationSchema>;
 export type AiCommerceToolInput = z.infer<typeof aiCommerceToolSchema>;
+export type StockAdjustmentInput = z.infer<typeof stockAdjustmentSchema>;
+export type StockMovementsQuery = z.infer<typeof stockMovementsQuerySchema>;
+export type OrderRestockInput = z.infer<typeof orderRestockSchema>;

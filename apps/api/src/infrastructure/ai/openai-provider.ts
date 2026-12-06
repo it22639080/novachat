@@ -1,11 +1,12 @@
 import { env } from "../../config/env.js";
-import type { AiGenerateInput, AiGenerateResult, AiProviderClient } from "../../application/ai/ai-provider.js";
+import type { AiGenerateInput, AiGenerateResult, AiProviderClient, AiToolCall } from "../../application/ai/ai-provider.js";
 import { logger } from "../logger/logger.js";
 
 type OpenAiChatResponse = {
   choices?: Array<{
     message?: {
       content?: string;
+      tool_calls?: AiToolCall[];
     };
   }>;
   usage?: {
@@ -83,6 +84,7 @@ export class OpenAiProvider implements AiProviderClient {
     }
 
     const response = await fetch(`${env.OPENAI_BASE_URL}/chat/completions`, {
+      signal: AbortSignal.timeout(45_000),
       method: "POST",
       headers: {
         authorization: `Bearer ${env.OPENAI_API_KEY}`,
@@ -91,7 +93,8 @@ export class OpenAiProvider implements AiProviderClient {
       body: JSON.stringify({
         model: input.model,
         temperature: input.temperature,
-        messages: input.messages
+        messages: input.messages,
+        ...(input.tools?.length ? { tools: input.tools, parallel_tool_calls: false } : {})
       })
     });
 
@@ -122,12 +125,14 @@ export class OpenAiProvider implements AiProviderClient {
 
     const text = body?.choices?.[0]?.message?.content?.trim();
 
-    if (!text) {
+    const toolCalls = body.choices?.[0]?.message?.tool_calls;
+    if (!text && !toolCalls?.length) {
       throw new Error("OpenAI returned an empty reply");
     }
 
     return {
-      text,
+      text: text ?? "",
+      ...(toolCalls?.length ? { toolCalls } : {}),
       promptTokens: body?.usage?.prompt_tokens ?? 0,
       outputTokens: body?.usage?.completion_tokens ?? 0,
       confidence: 0.74

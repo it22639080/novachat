@@ -1,5 +1,7 @@
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("../../infrastructure/redis/redis.js", () => ({ redisConnection: {} }));
+vi.mock("../../infrastructure/whatsapp-web/whatsapp-web-session-manager.js", () => ({ whatsAppWebSessionManager: {} }));
 import { createApp } from "../../app.js";
 import { authCookieNames } from "../../shared/http/cookies.js";
 

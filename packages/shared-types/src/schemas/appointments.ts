@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { paginationQuerySchema } from "./pagination.js";
+import { isValidTimeZone } from "../timezones.js";
+
+const timeZoneSchema = z.string().trim().min(1).max(80).refine(isValidTimeZone, "Use a valid timezone").default("UTC");
 
 export const appointmentIdParamSchema = z.object({
   id: z.string().uuid()
@@ -35,7 +38,7 @@ export const staffAvailabilityInputSchema = z.object({
   dayOfWeek: z.coerce.number().int().min(0).max(6),
   startsAt: timeOfDaySchema,
   endsAt: timeOfDaySchema,
-  timezone: z.string().trim().min(1).max(80).default("UTC"),
+  timezone: timeZoneSchema,
   isActive: z.boolean().default(true),
   metadata: z.record(z.unknown()).optional()
 }).refine((input) => input.endsAt > input.startsAt, {
@@ -46,8 +49,11 @@ export const staffAvailabilityInputSchema = z.object({
 export const availabilityQuerySchema = z.object({
   serviceId: z.string().uuid().optional(),
   staffUserId: z.string().uuid().optional(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format"),
-  timezone: z.string().trim().min(1).max(80).default("UTC"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format").refine((value) => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  }, "Use a valid calendar date"),
+  timezone: timeZoneSchema,
   slotMinutes: z.coerce.number().int().min(5).max(240).optional()
 });
 
@@ -60,7 +66,7 @@ const appointmentBaseSchema = z.object({
   description: z.string().trim().max(3000).optional(),
   startsAt: z.coerce.date(),
   endsAt: z.coerce.date().optional(),
-  timezone: z.string().trim().min(1).max(80).default("UTC"),
+  timezone: timeZoneSchema,
   status: appointmentStatusSchema.default("SCHEDULED"),
   source: appointmentSourceSchema.default("MANUAL"),
   customerName: z.string().trim().max(160).optional(),
@@ -102,7 +108,8 @@ export const appointmentsQuerySchema = paginationQuerySchema.extend({
 export const appointmentReminderSchema = z.object({
   channel: z.enum(["SIMULATOR", "WHATSAPP", "INTERNAL"]).default("INTERNAL"),
   message: z.string().trim().max(2000).optional(),
-  reminderScheduledAt: z.coerce.date().optional()
+  reminderScheduledAt: z.coerce.date().optional(),
+  templateId: z.string().uuid().optional()
 });
 
 export const aiAppointmentToolSchema = z.object({

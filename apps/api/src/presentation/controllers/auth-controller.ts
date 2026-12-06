@@ -26,12 +26,14 @@ export class AuthController {
     const result = await authService.register(registerSchema.parse(req.body), requestMeta(req));
     setAuthCookies(res, {
       accessToken: result.accessToken,
-      refreshToken: result.refreshToken
+      refreshToken: result.refreshToken,
+      tenantId: result.activeTenant.id
     });
     sendSuccess(res, {
       user: result.user,
       activeTenant: result.activeTenant,
       emailVerificationRequired: result.emailVerificationRequired,
+      emailDelivery: result.emailDelivery,
       accountStatus: result.accountStatus,
       verificationToken: result.verificationToken
     }, 201);
@@ -50,7 +52,8 @@ export class AuthController {
     const result = await authService.login(loginSchema.parse(req.body), requestMeta(req));
     setAuthCookies(res, {
       accessToken: result.accessToken,
-      refreshToken: result.refreshToken
+      refreshToken: result.refreshToken,
+      tenantId: null
     });
     sendSuccess(res, {
       user: result.user,
@@ -67,12 +70,19 @@ export class AuthController {
 
   async refresh(req: Request, res: Response) {
     const refreshToken = req.cookies?.[authCookieNames.refreshToken] as string | undefined;
-    const result = await authService.refresh(refreshToken, requestMeta(req));
+    const selectedTenantId = req.cookies?.[authCookieNames.tenantId] as string | undefined;
+    const result = await authService.refresh(refreshToken, requestMeta(req), selectedTenantId);
     setAuthCookies(res, {
       accessToken: result.accessToken,
-      refreshToken: result.refreshToken
+      refreshToken: result.refreshToken,
+      tenantId: result.activeTenant?.id ?? null
     });
-    sendSuccess(res, { user: result.user });
+    sendSuccess(res, { user: result.user, tenants: result.tenants, activeTenant: result.activeTenant });
+  }
+
+  async resendVerification(req: Request, res: Response) {
+    const result = await authService.resendVerification(forgotPasswordSchema.parse(req.body));
+    sendSuccess(res, { message: "If this account needs verification, a new link will be emailed. Please wait one minute before requesting another.", ...result });
   }
 
   async forgotPassword(req: Request, res: Response) {
@@ -101,13 +111,7 @@ export class AuthController {
 
     sendSuccess(res, {
       ...result,
-      activeTenant: activeTenant
-        ? {
-            ...activeTenant,
-            role: req.tenant?.role ?? activeTenant.role,
-            permissions: req.tenant?.permissions ?? activeTenant.permissions
-          }
-        : null
+      activeTenant
     });
   }
 
@@ -121,7 +125,7 @@ export class AuthController {
       switchTenantSchema.parse(req.body),
       requestMeta(req)
     );
-    setAuthCookies(res, { accessToken: result.accessToken });
+    setAuthCookies(res, { accessToken: result.accessToken, tenantId: result.activeTenant.id });
     sendSuccess(res, {
       user: result.user,
       activeTenant: result.activeTenant

@@ -1,4 +1,8 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
+import { AppointmentReschedule } from "@/components/dashboard/appointment-reschedule";
+
+import { addCalendarDays, dateTimeInTimeZone, zonedTimeCandidates } from "@novachat/shared-types";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -92,15 +96,16 @@ type SlotResult = {
 const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function todayInputValue() {
-  return new Date().toISOString().slice(0, 10);
+  return dateTimeInTimeZone(new Date(), "Asia/Colombo").slice(0, 10);
 }
 
 function toDateTimeLocal(value: Date) {
-  return value.toISOString().slice(0, 16);
+  return dateTimeInTimeZone(value, "Asia/Colombo");
 }
 
-function formatTime(value: string) {
+function formatTime(value: string, timeZone = "Asia/Colombo") {
   return new Intl.DateTimeFormat("en", {
+    timeZone,
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -116,13 +121,30 @@ function statusVariant(status: Appointment["status"]) {
 
 export default function AppointmentsPage() {
   const { activeTenant } = useAuth();
+  return <TenantAppointments key={activeTenant?.id ?? "no-tenant"} />;
+}
+function TenantAppointments() {
+  const { activeTenant, hasPermission, user } = useAuth();
+  const canManage = Boolean(user?.isSuperAdmin || activeTenant?.role !== "VIEWER" && hasPermission("commerce.manage"));
   const tenantId = activeTenant?.id;
+  const [threads, setThreads] = React.useState<Array<{ id: string; customer: { id: string; name: string | null; phone: string }; channel: { displayName: string } }>>([]);
+  const [reminderTemplates, setReminderTemplates] = React.useState<Array<{ id: string; name: string }>>([]);
+  React.useEffect(() => {
+    setThreads([]); setReminderTemplates([]);
+    if (!tenantId) return;
+    let cancelled = false;
+    void apiClient.get<PaginatedResult<{ id: string; customer: { id: string; name: string | null; phone: string }; channel: { displayName: string } }>>("/inbox/conversations?page=1&pageSize=100", { tenantId }).then(result => { if (!cancelled) setThreads(result.items); }).catch(() => undefined);
+    void apiClient.get<PaginatedResult<{ id: string; name: string }>>("/templates?page=1&pageSize=100&status=APPROVED", { tenantId }).then(result => { if (!cancelled) setReminderTemplates(result.items); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [tenantId]);
   const [services, setServices] = React.useState<ServiceOffering[]>([]);
   const [appointments, setAppointments] = React.useState<Appointment[]>([]);
   const [availability, setAvailability] = React.useState<StaffAvailability[]>([]);
   const [assignees, setAssignees] = React.useState<Assignee[]>([]);
   const [slots, setSlots] = React.useState<SlotResult | null>(null);
   const [selectedAppointment, setSelectedAppointment] = React.useState<Appointment | null>(null);
+  const [reminder, setReminder] = React.useState({ channel: "INTERNAL", scheduledAt: "", templateId: "" });
+  const [reminderBusy, setReminderBusy] = React.useState(false);
   const [date, setDate] = React.useState(todayInputValue());
   const [query, setQuery] = React.useState("");
   const [loading, setLoading] = React.useState(true);
@@ -143,12 +165,14 @@ export default function AppointmentsPage() {
     timezone: "Asia/Colombo"
   });
   const [appointmentForm, setAppointmentForm] = React.useState({
+    conversationId: "", customerId: "",
     title: "",
     customerName: "",
     customerPhone: "",
     serviceId: "",
     staffUserId: "",
     startsAt: toDateTimeLocal(new Date()),
+    startsAtInstant: "",
     location: "",
     timezone: "Asia/Colombo"
   });
@@ -161,8 +185,14 @@ export default function AppointmentsPage() {
     }
 
     setLoading(true);
-    const from = new Date(`${date}T00:00:00.000Z`);
-    const to = new Date(`${date}T23:59:59.999Z`);
+    const from = zonedTimeCandidates(date, "00:00", appointmentForm.timezone)[0];
+    const nextDay = zonedTimeCandidates(addCalendarDays(date, 1), "00:00", appointmentForm.timezone)[0];
+    if (!from || !nextDay) {
+      setMessage("Choose a valid date in the appointment timezone.");
+      setLoading(false);
+      return;
+    }
+    const to = new Date(nextDay.getTime() - 1);
     const params = new URLSearchParams({
       page: "1",
       pageSize: "100",
@@ -193,7 +223,7 @@ export default function AppointmentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [date, query, tenantId]);
+  }, [date, query, tenantId, appointmentForm.timezone]);
 
   React.useEffect(() => {
     void loadData();
@@ -273,11 +303,19 @@ export default function AppointmentsPage() {
     setSaving(true);
     try {
       const service = services.find((item) => item.id === appointmentForm.serviceId);
-      const startsAt = new Date(appointmentForm.startsAt);
+      const startsAt = appointmentForm.startsAtInstant
+        ? new Date(appointmentForm.startsAtInstant)
+        : zonedTimeCandidates(appointmentForm.startsAt.slice(0, 10), appointmentForm.startsAt.slice(11, 16), appointmentForm.timezone)[0];
+      if (!startsAt) {
+        setMessage("This local time does not exist in the selected timezone. Choose another time.");
+        return;
+      }
       const endsAt = new Date(startsAt.getTime() + (service?.durationMinutes ?? 30) * 60_000);
       const appointment = await apiClient.post<Appointment>(
         "/appointments",
         {
+          conversationId: appointmentForm.conversationId || undefined,
+          customerId: appointmentForm.customerId || undefined,
           title: appointmentForm.title || service?.name || "Appointment",
           customerName: appointmentForm.customerName || undefined,
           customerPhone: appointmentForm.customerPhone || undefined,
@@ -303,17 +341,21 @@ export default function AppointmentsPage() {
   }
 
   async function cancelAppointment(appointmentId: string) {
-    if (!tenantId) return;
-    await apiClient.delete(`/appointments/${appointmentId}`, { tenantId });
-    await loadData();
-    setMessage("Appointment cancelled.");
+    if (!tenantId || !canManage || reminderBusy) return;
+    setReminderBusy(true);
+    try { await apiClient.delete(`/appointments/${appointmentId}`, { tenantId }); await loadData(); setMessage("Appointment cancelled. Pending reminders will not be sent."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Could not cancel appointment."); }
+    finally { setReminderBusy(false); }
   }
 
   async function sendReminder(appointmentId: string) {
-    if (!tenantId) return;
-    await apiClient.post(`/appointments/${appointmentId}/send-reminder`, { channel: "INTERNAL" }, { tenantId });
-    await loadData();
-    setMessage("Reminder scheduled.");
+    if (!tenantId || !canManage || reminderBusy) return;
+    setReminderBusy(true);
+    try {
+      await apiClient.post(`/appointments/${appointmentId}/send-reminder`, { channel: reminder.channel, ...(reminder.scheduledAt ? { reminderScheduledAt: new Date(reminder.scheduledAt).toISOString() } : {}), ...(reminder.channel === "WHATSAPP" && reminder.templateId ? { templateId: reminder.templateId } : {}) }, { tenantId });
+      await loadData(); setMessage("Reminder scheduled. Check the timeline for delivery or failure after the worker processes it.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to schedule reminder."); }
+    finally { setReminderBusy(false); }
   }
 
   const customerHistory = selectedAppointment
@@ -331,7 +373,7 @@ export default function AppointmentsPage() {
           <div className="inline-flex rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             Calendar / Appointments
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Appointments</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Appointments</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Manage service bookings, staff availability, reminders, and customer appointment history.
           </p>
@@ -485,6 +527,7 @@ export default function AppointmentsPage() {
             <div className="mt-4 space-y-3">
               <input value={appointmentForm.title} onChange={(event) => setAppointmentForm({ ...appointmentForm, title: event.target.value })} placeholder="Appointment title" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <input value={appointmentForm.customerName} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerName: event.target.value })} placeholder="Customer name" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+              <label className="block text-sm">Link customer conversation (for reminders)<select value={appointmentForm.conversationId} onChange={event => { const thread = threads.find(item => item.id === event.target.value); setAppointmentForm(current => ({ ...current, conversationId: thread?.id ?? "", customerId: thread?.customer.id ?? "", customerName: thread?.customer.name ?? current.customerName, customerPhone: thread?.customer.phone ?? current.customerPhone })); }} className="mt-1 h-10 w-full rounded-md border bg-background px-2"><option value="">No conversation linked</option>{threads.map(thread => <option key={thread.id} value={thread.id}>{thread.customer.name ?? thread.customer.phone} — {thread.channel.displayName}</option>)}</select></label>
               <input value={appointmentForm.customerPhone} onChange={(event) => setAppointmentForm({ ...appointmentForm, customerPhone: event.target.value })} placeholder="Contact number" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <select value={appointmentForm.serviceId} onChange={(event) => setAppointmentForm({ ...appointmentForm, serviceId: event.target.value })} className="h-10 w-full rounded-md border bg-background px-3 text-sm" aria-label="Service">
                 <option value="">Select service</option>
@@ -494,7 +537,8 @@ export default function AppointmentsPage() {
                 <option value="">Select staff</option>
                 {assignees.map((item) => <option key={item.id} value={item.id}>{item.name ?? item.email}</option>)}
               </select>
-              <input type="datetime-local" value={appointmentForm.startsAt} onChange={(event) => setAppointmentForm({ ...appointmentForm, startsAt: event.target.value })} className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+              <input type="datetime-local" value={appointmentForm.startsAt} onChange={(event) => setAppointmentForm({ ...appointmentForm, startsAt: event.target.value, startsAtInstant: "" })} className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+              <p className="text-xs text-muted-foreground">Times in {appointmentForm.timezone}</p>
               <input value={appointmentForm.location} onChange={(event) => setAppointmentForm({ ...appointmentForm, location: event.target.value })} placeholder="Location or meeting link" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <div className="grid grid-cols-2 gap-2">
                 <Button type="button" variant="outline" onClick={() => void checkSlots()}>
@@ -510,10 +554,10 @@ export default function AppointmentsPage() {
                     key={`${slot.staffUserId}-${slot.startsAt}`}
                     type="button"
                     disabled={!slot.available}
-                    onClick={() => setAppointmentForm({ ...appointmentForm, startsAt: slot.startsAt.slice(0, 16) })}
+                    onClick={() => setAppointmentForm({ ...appointmentForm, startsAt: dateTimeInTimeZone(new Date(slot.startsAt), appointmentForm.timezone), startsAtInstant: slot.startsAt })}
                     className="rounded-md border px-2 py-2 text-xs disabled:opacity-40"
                   >
-                    {formatTime(slot.startsAt).split(",").pop()?.trim()}
+                    {formatTime(slot.startsAt, slots.timezone).split(",").pop()?.trim()}
                   </button>
                 ))}
               </div>
@@ -534,15 +578,21 @@ export default function AppointmentsPage() {
                   <div className="rounded-md border p-3"><p className="text-muted-foreground">Customer</p><p className="mt-1 font-semibold">{selectedAppointment.customerName ?? "Not set"}</p></div>
                   <div className="rounded-md border p-3"><p className="text-muted-foreground">Staff</p><p className="mt-1 font-semibold">{selectedAppointment.staff?.name ?? selectedAppointment.staff?.email ?? "Unassigned"}</p></div>
                 </div>
+                <div className="space-y-2 rounded-md border p-3">
+                  <label className="block text-sm">Reminder destination<select value={reminder.channel} onChange={event => setReminder(current => ({ ...current, channel: event.target.value }))} className="mt-1 h-10 w-full rounded-md border bg-background px-2"><option value="INTERNAL">Team notification</option><option value="WHATSAPP">Customer WhatsApp</option><option value="SIMULATOR">Simulator</option></select></label>
+                  <label className="block text-sm">Send at (your browser timezone; blank for now)<input type="datetime-local" value={reminder.scheduledAt} onChange={event => setReminder(current => ({ ...current, scheduledAt: event.target.value }))} className="mt-1 h-10 w-full rounded-md border bg-background px-2" /></label>
+                  {reminder.channel === "WHATSAPP" ? <label className="block text-sm">Reminder template (optional)<select value={reminder.templateId} onChange={event => setReminder(current => ({ ...current, templateId: event.target.value }))} className="mt-1 h-10 w-full rounded-md border bg-background px-2"><option value="">Plain text</option>{reminderTemplates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select><span className="text-xs text-muted-foreground">For Cloud API outside the customer reply window, use a body-only template with one variable for the reminder text.</span></label> : null}
+                </div>
                 <div className="flex gap-2">
-                  <Button type="button" variant="outline" className="flex-1" onClick={() => void sendReminder(selectedAppointment.id)}>
+                  <Button disabled={reminderBusy || !canManage || !["SCHEDULED", "CONFIRMED"].includes(selectedAppointment.status)} type="button" variant="outline" className="flex-1" onClick={() => void sendReminder(selectedAppointment.id)}>
                     <Bell className="h-4 w-4" />Reminder
                   </Button>
-                  <Button type="button" variant="outline" className="flex-1" onClick={() => void cancelAppointment(selectedAppointment.id)}>
+                  <Button disabled={reminderBusy || !canManage || selectedAppointment.status === "CANCELLED"} type="button" variant="outline" className="flex-1" onClick={() => void cancelAppointment(selectedAppointment.id)}>
                     <X className="h-4 w-4" />Cancel
                   </Button>
                 </div>
                 <div>
+                  {tenantId ? <AppointmentReschedule key={`${selectedAppointment.id}:${selectedAppointment.startsAt}`} appointment={selectedAppointment} tenantId={tenantId} canManage={canManage} onSaved={async () => { await loadData(); setMessage("Appointment rescheduled. Schedule a new reminder for the updated time."); }} /> : null}
                   <h3 className="text-sm font-semibold">Customer history</h3>
                   <div className="mt-3 space-y-2">
                     {customerHistory.length ? customerHistory.map((item) => (

@@ -52,6 +52,22 @@ Generate Prisma client:
 pnpm db:generate
 ```
 
+Normal startup (`corepack pnpm dev`) and `build:packages` check the generated
+client before rebuilding it. An unchanged schema, Prisma version, configuration,
+and intact generated files reuse the existing client. This avoids replacing a
+Windows query-engine DLL already loaded by a running worker.
+
+For the first run, after schema/Prisma changes, or when using the explicit
+`db:generate` command, stop this project's API, worker, and Prisma Studio first.
+Then run `corepack pnpm db:generate` and restart the apps. An `EPERM` rename error
+for `query_engine-windows.dll.node` usually means one of those processes still
+has the DLL open; restarting Docker does not release that Node process's handle.
+Do not reset the database or delete dependencies to resolve a DLL lock.
+
+`corepack pnpm dev` starts the API, dashboard, and super-admin. The background
+worker remains separate: run `corepack pnpm dev:worker` in another terminal after
+startup preparation completes. Avoid starting a second copy of an existing worker.
+
 Create/apply a development migration:
 
 ```bash

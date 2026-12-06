@@ -11,9 +11,11 @@ import type {
   PlanLimits,
   PlanUpdateInput
 } from "@novachat/shared-types";
-import { badRequest, notFound, paymentRequired } from "../../shared/errors/app-error.js";
+import { badRequest, forbidden, notFound, paymentRequired, serviceUnavailable } from "../../shared/errors/app-error.js";
 import { createPagination } from "../../shared/pagination/create-pagination.js";
 import { UsageService } from "./usage-service.js";
+
+import { effectiveSubscriptionOrder, effectiveSubscriptionWhere, hasSubscriptionAccess, resolvePlanLimits, planColumnsFromLimits } from "./subscription-billing.js";
 
 const usageService = new UsageService();
 
@@ -106,27 +108,13 @@ const defaultPlanCatalog: Record<BillingPlanCode, PlanInput> = {
   }
 };
 
-function nextMonth(date = new Date()) {
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()));
-}
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
-}
-
 function decimalToNumber(value: Prisma.Decimal | number | string | null | undefined) {
   if (value === null || value === undefined) return 0;
   return Number(value);
 }
 
-function parseLimits(value: Prisma.JsonValue): PlanLimits {
-  return value as unknown as PlanLimits;
-}
-
-function invoiceNumber() {
-  return `NV-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+function parseLimits(value: Prisma.JsonValue, features: Prisma.JsonValue = null): PlanLimits {
+  return resolvePlanLimits(value, features);
 }
 
 function serializePlan(plan: PlanRecord) {
@@ -137,7 +125,7 @@ function serializePlan(plan: PlanRecord) {
     description: plan.description,
     priceMonthly: decimalToNumber(plan.priceMonthly),
     currency: plan.currency,
-    limits: parseLimits(plan.limits),
+    limits: parseLimits(plan.limits, plan.featuresJson),
     isActive: plan.isActive,
     createdAt: plan.createdAt.toISOString(),
     updatedAt: plan.updatedAt.toISOString()
@@ -152,6 +140,7 @@ function serializeSubscription(subscription: SubscriptionRecord | null) {
     status: subscription.status,
     currentPeriodStart: subscription.currentPeriodStart.toISOString(),
     currentPeriodEnd: subscription.currentPeriodEnd.toISOString(),
+    endAt: subscription.endAt?.toISOString() ?? null,
     trialEndsAt: subscription.trialEndsAt?.toISOString() ?? null,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     externalSubscription: subscription.externalSubscription,
@@ -233,20 +222,15 @@ export class BillingService {
       plans.push(
         await tx.plan.upsert({
           where: { code: plan.code },
-          update: {
-            name: plan.name,
-            description: plan.description ?? null,
-            priceMonthly: new Prisma.Decimal(plan.priceMonthly),
-            currency: plan.currency,
-            limits: plan.limits as Prisma.InputJsonValue,
-            isActive: plan.isActive,
-            deletedAt: null
-          },
+          update: {},
           create: {
             code: plan.code,
             name: plan.name,
             description: plan.description ?? null,
             priceMonthly: new Prisma.Decimal(plan.priceMonthly),
+            monthlyPrice: new Prisma.Decimal(plan.priceMonthly),
+            yearlyPrice: new Prisma.Decimal(plan.priceMonthly * 10),
+            ...planColumnsFromLimits(plan.limits as Prisma.JsonObject),
             currency: plan.currency,
             limits: plan.limits as Prisma.InputJsonValue,
             isActive: plan.isActive
@@ -273,18 +257,23 @@ export class BillingService {
         name: input.name,
         description: input.description ?? null,
         priceMonthly: new Prisma.Decimal(input.priceMonthly),
+        monthlyPrice: new Prisma.Decimal(input.priceMonthly),
+        ...planColumnsFromLimits(input.limits as Prisma.JsonObject),
         currency: input.currency,
-        limits: input.limits as Prisma.InputJsonValue,
+        limits: resolvePlanLimits(input.limits as Prisma.JsonObject) as Prisma.InputJsonValue,
         isActive: input.isActive,
         deletedAt: null
       },
       create: {
         code: input.code,
+        yearlyPrice: new Prisma.Decimal(input.priceMonthly * 10),
         name: input.name,
         description: input.description ?? null,
         priceMonthly: new Prisma.Decimal(input.priceMonthly),
+        monthlyPrice: new Prisma.Decimal(input.priceMonthly),
+        ...planColumnsFromLimits(input.limits as Prisma.JsonObject),
         currency: input.currency,
-        limits: input.limits as Prisma.InputJsonValue,
+        limits: resolvePlanLimits(input.limits as Prisma.JsonObject) as Prisma.InputJsonValue,
         isActive: input.isActive
       }
     });
@@ -297,12 +286,13 @@ export class BillingService {
     const plan = await prisma.plan.update({
       where: { id: existing.id },
       data: {
+        ...(input.code !== undefined ? { code: input.code } : {}),
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.description !== undefined ? { description: input.description ?? null } : {}),
-        ...(input.priceMonthly !== undefined ? { priceMonthly: new Prisma.Decimal(input.priceMonthly) } : {}),
+        ...(input.priceMonthly !== undefined ? { priceMonthly: new Prisma.Decimal(input.priceMonthly), monthlyPrice: new Prisma.Decimal(input.priceMonthly) } : {}),
         ...(input.currency !== undefined ? { currency: input.currency } : {}),
-        ...(input.limits !== undefined ? { limits: input.limits as Prisma.InputJsonValue } : {}),
-        ...(input.isActive !== undefined ? { isActive: input.isActive } : {})
+        ...(input.limits !== undefined ? { ...planColumnsFromLimits(input.limits as Prisma.JsonObject), limits: { ...(existing.limits as Prisma.JsonObject), ...resolvePlanLimits(input.limits as Prisma.JsonObject) } as Prisma.InputJsonValue, featuresJson: { ...(existing.featuresJson as Prisma.JsonObject ?? {}), advancedAnalytics: input.limits.advancedAnalytics, integrations: input.limits.integrations } } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive, archivedAt: input.isActive ? null : new Date() } : {})
       }
     });
     return serializePlan(plan);
@@ -314,22 +304,23 @@ export class BillingService {
     return serializeSubscription(subscription);
   }
 
-  async subscribe(tenantId: string, input: BillingSubscribeInput) {
-    return this.createOrMoveSubscription(tenantId, input.planCode, input.trialDays, input.provider, "subscribe");
+  async subscribe(_tenantId: string, _input: BillingSubscribeInput) {
+    throw forbidden("Pay by bank transfer and contact support. Only a platform administrator can activate or renew your subscription.");
   }
 
-  async upgrade(tenantId: string, input: BillingUpgradeInput) {
-    return this.createOrMoveSubscription(tenantId, input.planCode, 0, input.provider, "upgrade");
+  async upgrade(_tenantId: string, _input: BillingUpgradeInput) {
+    throw forbidden("Contact support to change your plan after paying by bank transfer. Only a platform administrator can renew subscriptions.");
   }
 
   async cancel(tenantId: string, input: BillingCancelInput) {
     const subscription = await this.currentSubscription(tenantId);
     if (!subscription) throw notFound("Subscription not found");
+    const cancelAtPeriodEnd = input.cancelAtPeriodEnd && hasSubscriptionAccess(subscription);
 
     const updated = await prisma.$transaction(async (tx) => {
-      const data = input.cancelAtPeriodEnd
+      const data = cancelAtPeriodEnd
         ? { cancelAtPeriodEnd: true }
-        : { status: "CANCELED" as const, cancelAtPeriodEnd: false };
+        : { status: "CANCELED" as const, cancelAtPeriodEnd: false, cancelledAt: new Date() };
       const canceled = await tx.subscription.update({
         where: { id: subscription.id },
         data,
@@ -337,14 +328,24 @@ export class BillingService {
       });
       await tx.tenantUsageLimit.updateMany({
         where: { tenantId },
-        data: { billingStatus: input.cancelAtPeriodEnd ? "ACTIVE" : "CANCELED" }
+        data: { billingStatus: cancelAtPeriodEnd ? subscription.status === "ACTIVE" ? "ACTIVE" : "TRIALING" : "CANCELED" }
       });
+      if (subscription.status === "PAST_DUE") {
+        await tx.invoice.updateMany({
+          where: { tenantId, subscriptionId: subscription.id, status: "OPEN", deletedAt: null },
+          data: { status: "VOID" }
+        });
+        await tx.payment.updateMany({
+          where: { tenantId, subscriptionId: subscription.id, status: "PENDING", deletedAt: null },
+          data: { status: "CANCELED" }
+        });
+      }
       return canceled;
     });
 
     return {
       subscription: serializeSubscription(updated),
-      message: input.cancelAtPeriodEnd ? "Subscription will cancel at period end." : "Subscription canceled immediately.",
+      message: cancelAtPeriodEnd ? "Subscription will cancel at period end." : "Subscription canceled immediately.",
       reason: input.reason ?? null
     };
   }
@@ -396,8 +397,8 @@ export class BillingService {
         include: { subscription: true }
       });
       if (!invoice) throw notFound("Invoice not found");
-      if (invoice.status === "PAID") {
-        throw badRequest("INVOICE_ALREADY_PAID", "This invoice is already paid.");
+      if (invoice.status !== "OPEN" || invoice.subscription?.status === "CANCELED" || invoice.subscription?.status === "CANCELLED") {
+        throw badRequest("This invoice is not awaiting payment.");
       }
 
       const payment =
@@ -494,7 +495,7 @@ export class BillingService {
       this.currentSubscription(tenantId)
     ]);
     const plan = subscription?.plan ?? (await prisma.plan.findUnique({ where: { code: "starter" } }));
-    const limits = plan ? parseLimits(plan.limits) : defaultPlanCatalog.starter.limits;
+    const limits = plan ? parseLimits(plan.limits, plan.featuresJson) : defaultPlanCatalog.starter.limits;
 
     return {
       summary,
@@ -527,7 +528,10 @@ export class BillingService {
     await this.ensureDefaultPlans();
     const subscription = await this.currentSubscription(tenantId);
     const plan = subscription?.plan ?? (await prisma.plan.findUnique({ where: { code: "starter" } }));
-    const limits = plan ? parseLimits(plan.limits) : defaultPlanCatalog.starter.limits;
+    const limits = plan ? parseLimits(plan.limits, plan.featuresJson) : defaultPlanCatalog.starter.limits;
+    if (!hasSubscriptionAccess(subscription)) {
+      throw paymentRequired("SUBSCRIPTION_INACTIVE", "An active subscription or trial is required. Contact support for renewal after bank transfer.");
+    }
     const counts = await this.countCurrentUsage(tenantId);
     const used = counts[key] + increment;
     const limit = limits[key];
@@ -547,7 +551,7 @@ export class BillingService {
     await this.ensureDefaultPlans();
     const subscription = await this.currentSubscription(tenantId);
     const plan = subscription?.plan ?? (await prisma.plan.findUnique({ where: { code: "starter" } }));
-    const limits = plan ? parseLimits(plan.limits) : defaultPlanCatalog.starter.limits;
+    const limits = plan ? parseLimits(plan.limits, plan.featuresJson) : defaultPlanCatalog.starter.limits;
 
     if (!limits.advancedAnalytics) {
       throw paymentRequired(
@@ -558,151 +562,15 @@ export class BillingService {
     }
   }
 
-  async webhook(provider: "stripe" | "payhere", input: BillingWebhookInput) {
-    return {
-      received: true,
-      provider,
-      eventType: input.eventType ?? "placeholder",
-      message: `${provider} webhook placeholder received. Signature validation and payment reconciliation will be added with live provider credentials.`
-    };
-  }
-
-  private async createOrMoveSubscription(
-    tenantId: string,
-    planCode: BillingPlanCode,
-    trialDays: number,
-    provider: "manual" | "stripe" | "payhere",
-    action: "subscribe" | "upgrade"
-  ) {
-    await this.ensureDefaultPlans();
-    const plan = await prisma.plan.findFirst({ where: { code: planCode, isActive: true, deletedAt: null } });
-    if (!plan) throw notFound("Plan not found");
-    const now = new Date();
-    const periodEnd = nextMonth(now);
-    const trialEndsAt = trialDays > 0 ? addDays(now, trialDays) : null;
-    const limits = parseLimits(plan.limits);
-
-    const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.subscription.findFirst({
-        where: { tenantId, deletedAt: null, status: { in: ["TRIALING", "ACTIVE", "PAST_DUE"] } },
-        include: { plan: true },
-        orderBy: { createdAt: "desc" }
-      });
-
-      const subscription = existing
-        ? await tx.subscription.update({
-            where: { id: existing.id },
-            data: {
-              planId: plan.id,
-              status: trialEndsAt ? "TRIALING" : "ACTIVE",
-              currentPeriodStart: now,
-              currentPeriodEnd: periodEnd,
-              trialEndsAt,
-              cancelAtPeriodEnd: false,
-              externalSubscription: provider === "manual" ? null : `${provider}_placeholder_${existing.id}`
-            },
-            include: { plan: true }
-          })
-        : await tx.subscription.create({
-            data: {
-              tenantId,
-              planId: plan.id,
-              status: trialEndsAt ? "TRIALING" : "ACTIVE",
-              currentPeriodStart: now,
-              currentPeriodEnd: periodEnd,
-              trialEndsAt,
-              externalSubscription: provider === "manual" ? null : `${provider}_placeholder_${tenantId}`
-            },
-            include: { plan: true }
-          });
-
-      await tx.tenantUsageLimit.upsert({
-        where: { tenantId },
-        update: {
-          planName: plan.name,
-          billingStatus: trialEndsAt ? "TRIALING" : "ACTIVE",
-          aiMonthlyReplyLimit: limits.aiMonthlyReplies,
-          whatsappMonthlyMessageLimit: limits.monthlyCampaignSends + limits.monthlyConversations,
-          dailyAiCostLimit: new Prisma.Decimal(limits.dailyAiCostLimit),
-          monthlyAiCostLimit: new Prisma.Decimal(limits.monthlyAiCostLimit),
-          billingCycleStart: now,
-          billingCycleEnd: periodEnd
-        },
-        create: {
-          tenantId,
-          planName: plan.name,
-          billingStatus: trialEndsAt ? "TRIALING" : "ACTIVE",
-          aiMonthlyReplyLimit: limits.aiMonthlyReplies,
-          whatsappMonthlyMessageLimit: limits.monthlyCampaignSends + limits.monthlyConversations,
-          dailyAiCostLimit: new Prisma.Decimal(limits.dailyAiCostLimit),
-          monthlyAiCostLimit: new Prisma.Decimal(limits.monthlyAiCostLimit),
-          billingCycleStart: now,
-          billingCycleEnd: periodEnd
-        }
-      });
-      await tx.tenantUsageCounter.upsert({ where: { tenantId }, update: {}, create: { tenantId } });
-      await tx.tenantCreditBalance.upsert({ where: { tenantId }, update: {}, create: { tenantId } });
-
-      const invoice = await tx.invoice.create({
-        data: {
-          tenantId,
-          subscriptionId: subscription.id,
-          number: invoiceNumber(),
-          status: plan.priceMonthly.equals(0) || trialEndsAt ? "PAID" : "OPEN",
-          subtotal: plan.priceMonthly,
-          tax: new Prisma.Decimal(0),
-          total: plan.priceMonthly,
-          currency: plan.currency,
-          dueAt: trialEndsAt ? trialEndsAt : addDays(now, 7),
-          paidAt: plan.priceMonthly.equals(0) || trialEndsAt ? now : null
-        },
-        include: { payments: true }
-      });
-
-      if (!plan.priceMonthly.equals(0)) {
-        await tx.payment.create({
-          data: {
-            tenantId,
-            invoiceId: invoice.id,
-            subscriptionId: subscription.id,
-            amount: plan.priceMonthly,
-            currency: plan.currency,
-            status: trialEndsAt ? "PENDING" : "PENDING",
-            provider,
-            externalId: provider === "manual" ? null : `${provider}_payment_placeholder_${invoice.id}`
-          }
-        });
-      }
-
-      return {
-        subscription,
-        invoice: await tx.invoice.findFirstOrThrow({
-          where: { id: invoice.id },
-          include: { payments: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } } }
-        })
-      };
-    });
-
-    return {
-      action,
-      subscription: serializeSubscription(result.subscription),
-      invoice: serializeInvoice(result.invoice),
-      payment: {
-        provider,
-        checkoutUrl: provider === "manual" ? null : null,
-        message:
-          provider === "manual"
-            ? "Manual billing placeholder created."
-            : `${provider} checkout placeholder created. Add live provider credentials in a later integration phase.`
-      }
-    };
+  async webhook(provider: "stripe" | "payhere", _input: BillingWebhookInput) {
+    throw serviceUnavailable("PAYMENT_PROVIDER_UNAVAILABLE", provider + " payment verification is not configured. Subscriptions are renewed by a platform administrator after bank transfer.");
   }
 
   private async currentSubscription(tenantId: string) {
-    return prisma.subscription.findFirst({
-      where: { tenantId, deletedAt: null },
-      include: { plan: true },
-      orderBy: { createdAt: "desc" }
+    return await prisma.subscription.findFirst({
+      where: effectiveSubscriptionWhere(tenantId), include: { plan: true }, orderBy: effectiveSubscriptionOrder
+    }) ?? prisma.subscription.findFirst({
+      where: { tenantId, deletedAt: null }, include: { plan: true }, orderBy: { createdAt: "desc" }
     });
   }
 

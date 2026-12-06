@@ -1,8 +1,10 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
-import { CheckCircle2, FileText, PackageSearch, Plus, RefreshCw, Search, Send } from "lucide-react";
+import { FileText, PackageSearch, Plus, RefreshCw, Search } from "lucide-react";
+import { OrderActions } from "@/components/dashboard/order-actions";
 import { Badge, Button, Skeleton } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { EmptyState } from "@/components/dashboard/empty-state";
@@ -22,7 +24,9 @@ type Order = {
   totalAmount: number;
   currency: string;
   requiresApproval: boolean;
-  items: Array<{ id: string; productId: string | null; name: string; quantity: number; unitPrice: number; lineTotal: number }>;
+  confirmedAt: string | null;
+  dispatchedAt: string | null;
+  items: Array<{ id: string; productId: string | null; name: string; quantity: number; restockedQuantity: number; unitPrice: number; lineTotal: number }>;
   timeline: Array<{ id: string; type: string; message: string; createdAt: string }>;
   createdAt: string;
 };
@@ -40,6 +44,11 @@ function formatMoney(order: Pick<Order, "currency" | "totalAmount">) {
 
 export default function OrdersPage() {
   const { activeTenant } = useAuth();
+  return <TenantOrders key={activeTenant?.id ?? "no-tenant"} />;
+}
+function TenantOrders() {
+  const { activeTenant, user, hasPermission } = useAuth();
+  const canManage = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("commerce.manage")));
   const tenantId = activeTenant?.id;
   const [orders, setOrders] = React.useState<Order[]>([]);
   const [products, setProducts] = React.useState<Product[]>([]);
@@ -91,7 +100,7 @@ export default function OrdersPage() {
 
   async function createOrder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tenantId) return;
+    if (!tenantId || !canManage || saving) return;
     const product = products.find((item) => item.id === form.productId);
     if (!product) {
       setMessage("Select an active product before creating an order.");
@@ -125,25 +134,6 @@ export default function OrdersPage() {
     }
   }
 
-  async function confirmOrder(orderId: string) {
-    if (!tenantId) return;
-    try {
-      const order = await apiClient.post<Order>(`/orders/${orderId}/confirm`, undefined, { tenantId });
-      setSelectedOrder(order);
-      await loadOrders();
-      setMessage("Order confirmed and stock reserved.");
-    } catch (error) {
-      setMessage(error instanceof ApiClientError ? error.message : "Could not confirm order.");
-    }
-  }
-
-  async function sendConfirmation(orderId: string) {
-    if (!tenantId) return;
-    await apiClient.post(`/orders/${orderId}/send-confirmation`, { channel: "SIMULATOR" }, { tenantId });
-    setMessage("Confirmation queued in the order timeline.");
-    await loadOrders();
-  }
-
   return (
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
@@ -151,7 +141,7 @@ export default function OrdersPage() {
           <div className="inline-flex rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             Commerce / Orders
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Orders</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Orders</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Create draft orders from chat demand, confirm after customer approval, and track fulfillment.
           </p>
@@ -176,7 +166,10 @@ export default function OrdersPage() {
               <option value="DRAFT">Draft</option>
               <option value="PENDING">Pending</option>
               <option value="CONFIRMED">Confirmed</option>
+              <option value="PAID">Paid</option>
               <option value="FULFILLED">Fulfilled</option>
+              <option value="CANCELLED">Cancelled</option>
+              <option value="REFUNDED">Refunded</option>
             </select>
           </div>
 
@@ -221,7 +214,7 @@ export default function OrdersPage() {
               <Plus className="h-4 w-4 text-muted-foreground" />
               <h2 className="text-sm font-semibold">Create draft order</h2>
             </div>
-            <div className="mt-4 space-y-3">
+            <fieldset disabled={!canManage || saving} className="mt-4 space-y-3">
               <input value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} placeholder="Customer name" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <input value={form.customerPhone} onChange={(event) => setForm({ ...form, customerPhone: event.target.value })} placeholder="Customer phone" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <select required value={form.productId} onChange={(event) => setForm({ ...form, productId: event.target.value })} className="h-10 w-full rounded-md border bg-background px-3 text-sm" aria-label="Select product">
@@ -231,7 +224,7 @@ export default function OrdersPage() {
               <input type="number" min="1" value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} placeholder="Quantity" className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
               <textarea value={form.deliveryAddress} onChange={(event) => setForm({ ...form, deliveryAddress: event.target.value })} placeholder="Delivery address" className="min-h-20 w-full rounded-md border bg-background p-3 text-sm" />
               <Button type="submit" className="w-full" disabled={saving}>{saving ? "Creating..." : "Create draft"}</Button>
-            </div>
+            </fieldset>
           </form>
 
           <div className="rounded-lg border bg-card p-4 shadow-sm">
@@ -258,16 +251,12 @@ export default function OrdersPage() {
                   <div className="rounded-md border p-3"><p className="text-muted-foreground">Payment</p><p className="mt-1 font-semibold">{selectedOrder.paymentStatus}</p></div>
                   <div className="rounded-md border p-3"><p className="text-muted-foreground">Delivery</p><p className="mt-1 font-semibold">{selectedOrder.deliveryStatus}</p></div>
                 </div>
-                <div className="flex gap-2">
-                  <Button type="button" className="flex-1" onClick={() => void confirmOrder(selectedOrder.id)} disabled={!["DRAFT", "PENDING"].includes(selectedOrder.status)}>
-                    <CheckCircle2 className="h-4 w-4" />
-                    Confirm
-                  </Button>
-                  <Button type="button" variant="outline" className="flex-1" onClick={() => void sendConfirmation(selectedOrder.id)}>
-                    <Send className="h-4 w-4" />
-                    Send
-                  </Button>
-                </div>
+                {tenantId ? <OrderActions key={selectedOrder.id} order={selectedOrder} tenantId={tenantId} canManage={canManage} onSaved={async (updated, notice) => {
+                  const id = selectedOrder.id;
+                  await loadOrders();
+                  setSelectedOrder(updated ?? await apiClient.get<Order>(`/orders/${id}`, { tenantId }));
+                  setMessage(notice);
+                }} /> : null}
                 <div>
                   <h3 className="text-sm font-semibold">Timeline</h3>
                   <div className="mt-3 space-y-2">

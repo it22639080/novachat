@@ -1,5 +1,7 @@
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 export const API_ORIGIN = API_URL.replace(/\/api\/v1\/?$/, "");
+export const SESSION_REFRESH_EVENT = "novachat:session-refreshed";
+let refreshPromise: Promise<unknown> | null = null;
 
 type ApiSuccess<T> = {
   success: true;
@@ -17,6 +19,8 @@ type ApiFailure = {
 
 type ApiRequestOptions = {
   tenantId?: string;
+  signal?: AbortSignal;
+  anonymous?: boolean;
 };
 
 export class ApiClientError extends Error {
@@ -26,6 +30,7 @@ export class ApiClientError extends Error {
 
   constructor(status: number, failure: ApiFailure) {
     super(failure.error.message);
+    this.name = "ApiClientError";
     this.status = status;
     this.code = failure.error.code;
     this.details = failure.error.details;
@@ -33,11 +38,54 @@ export class ApiClientError extends Error {
 }
 
 function isApiSuccess<T>(payload: unknown): payload is ApiSuccess<T> {
-  return Boolean(payload && typeof payload === "object" && "success" in payload && payload.success === true);
+  return Boolean(
+    payload &&
+    typeof payload === "object" &&
+    "success" in payload &&
+    payload.success === true &&
+    "data" in payload
+  );
 }
 
 function isApiFailure(payload: unknown): payload is ApiFailure {
-  return Boolean(payload && typeof payload === "object" && "success" in payload && payload.success === false);
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("success" in payload) ||
+    payload.success !== false ||
+    !("error" in payload)
+  )
+    return false;
+  const error = payload.error;
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "message" in error &&
+    typeof error.message === "string" &&
+    error.message.trim()
+  );
+}
+
+function responseError(status: number) {
+  const messages: Record<number, string> = {
+    400: "Some information is invalid. Please check the form and try again.",
+    401: "Your session has expired. Please sign in again.",
+    403: "You do not have permission to perform this action.",
+    404: "The requested item could not be found.",
+    409: "This conflicts with an existing record. Please check your details.",
+    429: "Too many requests. Please wait a moment and try again."
+  };
+  return new ApiClientError(status, {
+    success: false,
+    error: {
+      code: "HTTP_ERROR",
+      message:
+        messages[status] ??
+        `The server could not complete your request (HTTP ${status}). Please try again.`
+    }
+  });
 }
 
 function parseResponseBody(body: string) {
@@ -73,6 +121,8 @@ const refreshExemptPaths = new Set([
   "/auth/register",
   "/auth/forgot-password",
   "/auth/reset-password",
+  "/auth/verify-email",
+  "/auth/resend-verification",
   "/auth/refresh"
 ]);
 
@@ -83,59 +133,69 @@ async function request<T>(
   options: ApiRequestOptions = {}
 ): Promise<T> {
   const url = `${API_URL}${path}`;
-  const method = init.method ?? "GET";
-  const response = await fetch(url, {
-    ...init,
-    credentials: "include",
-    headers: createHeaders(init.headers, options)
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      ...(options.signal ? { signal: options.signal } : {}),
+      credentials: options.anonymous ? "omit" : "include",
+      headers: createHeaders(init.headers, options)
+    });
+  } catch (error) {
+    if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError"))
+      throw error;
+    throw new ApiClientError(0, {
+      success: false,
+      error: {
+        code: "NETWORK_ERROR",
+        message:
+          "Cannot reach the server. Check your connection and that the API is running, then try again."
+      }
+    });
+  }
 
-  if (response.status === 401 && retry && !refreshExemptPaths.has(path)) {
-    await request("/auth/refresh", { method: "POST" }, false);
+  if (response.status === 401 && retry && !options.anonymous && !refreshExemptPaths.has(path)) {
+    // Parallel expired requests must share one refresh-token rotation.
+    refreshPromise ??= request("/auth/refresh", { method: "POST" }, false).finally(() => {
+      refreshPromise = null;
+    });
+    await refreshPromise;
+    options.signal?.throwIfAborted();
     return request<T>(path, init, false, options);
   }
 
   const responseBody = parseResponseBody(await response.text());
 
   if (!response.ok) {
-    console.error("API Error:", {
-      status: response.status,
-      method,
-      url,
-      body: responseBody
-    });
-
     if (isApiFailure(responseBody)) {
       throw new ApiClientError(response.status, responseBody);
     }
 
-    throw new Error(`API request failed with status ${response.status}`);
+    throw responseError(response.status);
   }
 
   if (isApiFailure(responseBody)) {
-    console.error("API Error:", {
-      status: response.status,
-      method,
-      url,
-      body: responseBody
-    });
     throw new ApiClientError(response.status, responseBody);
   }
 
   if (!isApiSuccess<T>(responseBody)) {
-    console.error("API Error:", {
-      status: response.status,
-      method,
-      url,
-      body: responseBody
+    throw new ApiClientError(response.status, {
+      success: false,
+      error: {
+        code: "INVALID_RESPONSE",
+        message: "The server returned an unexpected response. Please try again."
+      }
     });
-    throw new Error("API response format is invalid");
   }
 
+  if (path === "/auth/refresh" && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_REFRESH_EVENT));
+  }
   return responseBody.data;
 }
 
 export const apiClient = {
+  put: <T>(path: string, body: unknown, options: ApiRequestOptions = {}) => request<T>(path, { method: "PUT", body: JSON.stringify(body) }, true, options),
   get: <T>(path: string, options: ApiRequestOptions = {}) => request<T>(path, {}, true, options),
   post: <T>(path: string, body?: unknown, options: ApiRequestOptions = {}) =>
     request<T>(

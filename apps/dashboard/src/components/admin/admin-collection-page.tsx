@@ -87,8 +87,10 @@ export function AdminCollectionPage({
       }
       setMessage(success);
       await load();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed");
+      return false;
     } finally {
       setWorkingId(null);
     }
@@ -96,15 +98,16 @@ export function AdminCollectionPage({
 
   async function createPlan(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
-    await runAction(
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    const saved = await runAction(
       "/admin/plans",
       {
         code: String(formData.get("code")),
         name: String(formData.get("name")),
         description: String(formData.get("description") ?? ""),
         monthlyPrice: String(formData.get("monthlyPrice") ?? "0"),
-        yearlyPrice: String(formData.get("yearlyPrice") ?? "0"),
+        ...(formData.get("yearlyPrice") ? { yearlyPrice: Number(formData.get("yearlyPrice")) } : {}),
         currency: String(formData.get("currency") ?? "USD"),
         aiReplyLimit: Number(formData.get("aiReplyLimit") ?? 0),
         aiInputTokenLimit: Number(formData.get("aiInputTokenLimit") ?? 0),
@@ -118,7 +121,7 @@ export function AdminCollectionPage({
       "post",
       "Plan created"
     );
-    event.currentTarget.reset();
+    if (saved) form.reset();
   }
 
   const columns = columnsFor(rows);
@@ -172,15 +175,17 @@ export function AdminCollectionPage({
             <form className="mb-5 grid gap-3 rounded-lg border p-4 lg:grid-cols-4" onSubmit={createPlan}>
               <input name="code" required placeholder="code" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <input name="name" required placeholder="Plan name" className="h-9 rounded-md border bg-background px-3 text-sm" />
-              <input name="monthlyPrice" placeholder="Monthly price" className="h-9 rounded-md border bg-background px-3 text-sm" />
-              <input name="yearlyPrice" placeholder="Yearly price" className="h-9 rounded-md border bg-background px-3 text-sm" />
-              <input name="currency" placeholder="Currency" className="h-9 rounded-md border bg-background px-3 text-sm" />
+              <input name="monthlyPrice" required type="number" min="0" max="10000000" step="0.01" placeholder="Monthly price" className="h-9 rounded-md border bg-background px-3 text-sm" />
+              <input name="yearlyPrice" type="number" min="0" max="120000000" step="0.01" placeholder="Yearly price (optional)" className="h-9 rounded-md border bg-background px-3 text-sm" />
+              <select name="currency" aria-label="Currency" defaultValue="LKR" className="h-9 rounded-md border bg-background px-3 text-sm">
+                {["LKR", "USD", "INR", "EUR", "GBP"].map(currency => <option key={currency} value={currency}>{currency}</option>)}
+              </select>
               <input name="aiReplyLimit" type="number" placeholder="AI replies" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <input name="whatsappMessageLimit" type="number" placeholder="WhatsApp messages" className="h-9 rounded-md border bg-background px-3 text-sm" />
-              <input name="agentLimit" type="number" placeholder="Agents" className="h-9 rounded-md border bg-background px-3 text-sm" />
+              <input name="agentLimit" type="number" min="1" defaultValue="1" required placeholder="Agents" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <input name="aiInputTokenLimit" type="number" placeholder="Input tokens" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <input name="aiOutputTokenLimit" type="number" placeholder="Output tokens" className="h-9 rounded-md border bg-background px-3 text-sm" />
-              <input name="whatsappAccountLimit" type="number" placeholder="WhatsApp accounts" className="h-9 rounded-md border bg-background px-3 text-sm" />
+              <input name="whatsappAccountLimit" type="number" min="0" defaultValue="1" required placeholder="WhatsApp accounts" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <input name="knowledgeBaseStorageLimitBytes" type="number" placeholder="Storage bytes" className="h-9 rounded-md border bg-background px-3 text-sm" />
               <textarea name="description" placeholder="Description" className="min-h-20 rounded-md border bg-background px-3 py-2 text-sm lg:col-span-3" />
               <Button disabled={Boolean(workingId)}>Create plan</Button>

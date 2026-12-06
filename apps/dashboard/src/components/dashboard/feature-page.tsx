@@ -21,15 +21,14 @@ export function FeaturePage({ feature }: { feature: FeatureKey }) {
         title={config.title}
         description={config.description}
         action={
-          <Button type="button">
+          <Button type="button" disabled title="This preview is not connected yet">
             <Plus className="h-4 w-4" aria-hidden="true" />
             {config.action}
           </Button>
         }
         meta={
           <>
-            <StatusBadge tone="success">Tenant scoped</StatusBadge>
-            <StatusBadge tone="info">Mock UI data</StatusBadge>
+            <StatusBadge tone="info">Preview · sample data</StatusBadge>
           </>
         }
       />
@@ -37,7 +36,7 @@ export function FeaturePage({ feature }: { feature: FeatureKey }) {
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
         <DataTable
           title={config.tableTitle}
-          description="Placeholder data is isolated in dashboard-mock-data.ts until real APIs are connected."
+          description="Illustrative records. This page is not connected to your workspace data yet."
           columns={config.columns}
           rows={config.rows}
         />
@@ -57,7 +56,13 @@ export function FeaturePage({ feature }: { feature: FeatureKey }) {
             <CardContent className="space-y-4">
               <UsageProgress label="Configuration" value={68} max={100} tone="blue" />
               <UsageProgress label="Data coverage" value={42} max={100} tone="green" />
-              <Button type="button" variant="outline" className="w-full">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled
+                title="Setup is not available in this preview"
+              >
                 View setup path
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Button>

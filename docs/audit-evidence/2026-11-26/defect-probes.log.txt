@@ -1,0 +1,13 @@
+
+ RUN  v2.1.9 C:/Users/MSI/AppData/Local/Temp/novachat-readiness-4cbbff37/apps/api
+
+{"level":30,"time":1795714072004,"pid":29264,"hostname":"DESKTOP-B8OG2VS","req":{"id":1,"method":"POST","url":"/api/v1/webhooks/whatsapp","remoteAddress":"::ffff:127.0.0.1","remotePort":8100},"requestId":"b6a21e29-c959-4913-aa6f-6680e4145441","res":{"statusCode":200},"responseTime":12,"msg":"request completed"}
+{"level":30,"time":1795714072064,"pid":29264,"hostname":"DESKTOP-B8OG2VS","req":{"id":1,"method":"PATCH","url":"/api/v1/ai/settings","remoteAddress":"::ffff:127.0.0.1","remotePort":8102},"requestId":"871123a2-cebc-4666-b458-02514018864d","res":{"statusCode":200},"responseTime":17,"msg":"request completed"}
+{"level":30,"time":1795714072125,"pid":29264,"hostname":"DESKTOP-B8OG2VS","req":{"id":1,"method":"DELETE","url":"/api/v1/whatsapp/accounts/33333333-3333-4333-8333-333333333333","remoteAddress":"::ffff:127.0.0.1","remotePort":8104},"requestId":"28ce9095-009f-4144-8e23-55dd0cad1b40","res":{"statusCode":200},"responseTime":8,"msg":"request completed"}
+ ✓ src/application/services/readiness-audit-probes.test.ts (11 tests) 237ms
+
+ Test Files  1 passed (1)
+      Tests  11 passed (11)
+   Start at  22:57:45
+   Duration  6.75s (transform 1.92s, setup 0ms, collect 5.76s, tests 237ms, environment 0ms, prepare 201ms)
+

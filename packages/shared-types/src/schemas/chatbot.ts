@@ -78,10 +78,17 @@ export const chatbotFlowSaveSchema = z.object({
   graph: chatbotFlowGraphSchema
 });
 
+export const chatbotRuntimeStateSchema = z.object({
+  flowId: z.string().min(1).max(160),
+  waitingNodeId: z.string().min(1).max(120),
+  answers: z.record(z.string().max(2000)).refine((answers) => Object.keys(answers).length <= 200).default({})
+});
+
 export const chatbotTestSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   customerName: z.string().trim().max(160).optional(),
-  customerPhone: z.string().trim().max(40).optional()
+  customerPhone: z.string().trim().max(40).optional(),
+  state: chatbotRuntimeStateSchema.nullable().optional()
 });
 
 export type ChatbotInput = z.infer<typeof chatbotInputSchema>;
@@ -91,3 +98,4 @@ export type ChatbotFlowGraph = z.infer<typeof chatbotFlowGraphSchema>;
 export type ChatbotFlowSaveInput = z.infer<typeof chatbotFlowSaveSchema>;
 export type ChatbotTestInput = z.infer<typeof chatbotTestSchema>;
 export type ChatbotNodeType = z.infer<typeof chatbotNodeTypeSchema>;
+export type ChatbotRuntimeState = z.infer<typeof chatbotRuntimeStateSchema>;

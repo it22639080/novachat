@@ -1,0 +1,293 @@
+[
+  {
+    "app": "dashboard",
+    "route": "/account-status",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/forgot-password",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/login",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/register",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/reset-password",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/select-tenant",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/verify-email",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/ai-agents",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/ai-assistant",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/analytics",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/appointments",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/billing",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/campaigns",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/chatbot-builder",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/chatbots",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/contacts",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/conversations",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/crm",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/customers",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/dashboard",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/inbox",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/knowledge-base",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/leads",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/orders",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/products",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/settings",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/simulator",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/team",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/usage",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/workflows",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/approvals",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/audit-logs",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/invoices",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/notifications",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/payments",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/plans",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/subscriptions",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/system-health",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/usage",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/users",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/admin/users/11111111-1111-4111-8111-111111111111",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "dashboard",
+    "route": "/",
+    "status": 307,
+    "location": "/dashboard"
+  },
+  {
+    "app": "super-admin",
+    "route": "/",
+    "status": 200,
+    "location": null
+  },
+  {
+    "app": "live-api",
+    "route": "/api/v1/health",
+    "status": 200
+  },
+  {
+    "app": "live-api",
+    "route": "/api/v1/auth/me",
+    "status": 401
+  },
+  {
+    "app": "live-api",
+    "route": "/api/v1/inbox/conversations",
+    "status": 401
+  },
+  {
+    "app": "live-api",
+    "route": "/api/v1/admin/overview",
+    "status": 401
+  },
+  {
+    "app": "live-api",
+    "route": "CORS preflight /auth/login",
+    "status": 204,
+    "allowOrigin": "http://localhost:3000",
+    "allowCredentials": "true"
+  }
+]

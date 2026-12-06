@@ -1,17 +1,23 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Bot, CreditCard, MessageCircle, RefreshCw, WalletCards } from "lucide-react";
 import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis
-} from "recharts";
+  AlertTriangle,
+  Bot,
+  CreditCard,
+  MessageCircle,
+  RefreshCw,
+  WalletCards
+} from "lucide-react";
+import dynamic from "next/dynamic";
+import type { CostDay } from "@/components/dashboard/usage-chart";
+import { ChartLoading } from "@/components/dashboard/chart-loading";
+const UsageChart = dynamic(
+  () => import("@/components/dashboard/usage-chart").then((module) => module.UsageChart),
+  { loading: () => <ChartLoading /> }
+);
 import { Badge, Button, Skeleton } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ApiClientError, apiClient } from "@/lib/api-client";
@@ -59,15 +65,6 @@ type PaginatedResult<T> = {
   pagination: { page: number; pageSize: number; total: number; totalPages: number };
 };
 
-type CostDay = {
-  date: string;
-  aiReplies: number;
-  whatsappMessages: number;
-  aiCost: number;
-  inputTokens: number;
-  outputTokens: number;
-};
-
 function formatNumber(value: number) {
   return new Intl.NumberFormat("en").format(value);
 }
@@ -81,9 +78,12 @@ function formatDate(value: string | null) {
     return "Not set";
   }
 
-  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(
-    new Date(value)
-  );
+  return new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(value));
 }
 
 function ratio(used: number, limit: number) {
@@ -123,7 +123,9 @@ function MetricCard({
     >
       <div className="flex items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-medium uppercase tracking-normal text-muted-foreground">{title}</p>
+          <p className="text-xs font-medium uppercase tracking-normal text-muted-foreground">
+            {title}
+          </p>
           <p className="mt-2 text-2xl font-semibold tracking-normal">{value}</p>
         </div>
         <div className="flex h-10 w-10 items-center justify-center rounded-md border bg-background">
@@ -160,7 +162,9 @@ export default function UsagePage() {
     try {
       const [summaryResult, eventResult, costResult] = await Promise.all([
         apiClient.get<UsageSummary>("/usage/summary", { tenantId }),
-        apiClient.get<PaginatedResult<UsageEvent>>("/usage/events?page=1&pageSize=20", { tenantId }),
+        apiClient.get<PaginatedResult<UsageEvent>>("/usage/events?page=1&pageSize=20", {
+          tenantId
+        }),
         apiClient.get<{ days: CostDay[] }>("/usage/costs?days=30", { tenantId })
       ]);
       setSummary(summaryResult);
@@ -197,7 +201,9 @@ export default function UsagePage() {
       <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
         <div>
           <Badge variant="neutral">Usage and limits</Badge>
-          <h1 className="mt-3 text-2xl font-semibold tracking-normal">Usage dashboard</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-normal">
+            Usage dashboard
+          </PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Track AI replies, WhatsApp messages, credits, token volume, and estimated AI cost.
           </p>
@@ -225,7 +231,9 @@ export default function UsagePage() {
             <div className="flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
               <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-600" aria-hidden="true" />
               <div className="text-sm">
-                <p className="font-medium text-amber-800 dark:text-amber-100">Usage needs attention</p>
+                <p className="font-medium text-amber-800 dark:text-amber-100">
+                  Usage needs attention
+                </p>
                 <p className="mt-1 text-amber-700 dark:text-amber-200">
                   One or more limits are above 80%, or a service was disabled by limit enforcement.
                 </p>
@@ -246,7 +254,10 @@ export default function UsagePage() {
               value={`${formatNumber(summary.whatsappMessagesUsedThisMonth)} / ${formatNumber(summary.whatsappMonthlyMessageLimit)}`}
               detail={`${formatNumber(summary.extraWhatsappMessageCredits)} extra message credits available`}
               icon={MessageCircle}
-              percent={ratio(summary.whatsappMessagesUsedThisMonth, summary.whatsappMonthlyMessageLimit)}
+              percent={ratio(
+                summary.whatsappMessagesUsedThisMonth,
+                summary.whatsappMonthlyMessageLimit
+              )}
             />
             <MetricCard
               title="AI cost today"
@@ -268,32 +279,20 @@ export default function UsagePage() {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-semibold">Daily usage trend</h2>
-                  <p className="mt-1 text-xs text-muted-foreground">AI replies, WhatsApp messages, and estimated AI cost.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    AI replies, WhatsApp messages, and estimated AI cost.
+                  </p>
                 </div>
                 <Badge variant="neutral">30 days</Badge>
               </div>
               {costs.length ? (
                 <div className="mt-4 h-72">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={costs}>
-                      <defs>
-                        <linearGradient id="aiUsage" x1="0" x2="0" y1="0" y2="1">
-                          <stop offset="5%" stopColor="#22c55e" stopOpacity={0.35} />
-                          <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.18} />
-                      <XAxis dataKey="date" tickLine={false} axisLine={false} fontSize={12} />
-                      <YAxis tickLine={false} axisLine={false} fontSize={12} />
-                      <Tooltip />
-                      <Area type="monotone" dataKey="aiReplies" stroke="#22c55e" fill="url(#aiUsage)" />
-                      <Area type="monotone" dataKey="whatsappMessages" stroke="#3b82f6" fill="transparent" />
-                    </AreaChart>
-                  </ResponsiveContainer>
+                  <UsageChart costs={costs} />
                 </div>
               ) : (
                 <div className="mt-4 rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">
-                  No usage events yet. AI replies and WhatsApp sends will appear here after activity starts.
+                  No usage events yet. AI replies and WhatsApp sends will appear here after activity
+                  starts.
                 </div>
               )}
             </section>
@@ -331,7 +330,9 @@ export default function UsagePage() {
           <section className="rounded-lg border bg-card shadow-sm">
             <div className="border-b p-4">
               <h2 className="text-sm font-semibold">Usage events</h2>
-              <p className="mt-1 text-xs text-muted-foreground">Append-only billing and limit activity.</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Append-only billing and limit activity.
+              </p>
             </div>
             {events.length ? (
               <div className="overflow-x-auto">
@@ -352,14 +353,18 @@ export default function UsagePage() {
                         </td>
                         <td className="px-4 py-3">{formatNumber(event.quantity)}</td>
                         <td className="px-4 py-3">{formatMoney(event.costEstimate)}</td>
-                        <td className="px-4 py-3 text-muted-foreground">{formatDate(event.createdAt)}</td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {formatDate(event.createdAt)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <div className="p-10 text-center text-sm text-muted-foreground">No usage events recorded yet.</div>
+              <div className="p-10 text-center text-sm text-muted-foreground">
+                No usage events recorded yet.
+              </div>
             )}
           </section>
         </>

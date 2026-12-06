@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -14,7 +15,9 @@ import {
   X
 } from "lucide-react";
 import { Badge, Button, cn, Skeleton } from "@novachat/ui";
-import { API_URL, apiClient } from "@/lib/api-client";
+import { API_URL, ApiClientError, apiClient } from "@/lib/api-client";
+import { customerInputSchema } from "@novachat/shared-types";
+import { useAuth } from "@/components/auth/auth-provider";
 
 type Customer = {
   id: string;
@@ -103,6 +106,13 @@ function statusVariant(status: Customer["status"]) {
 }
 
 export default function CustomersPage() {
+  const { activeTenant } = useAuth();
+  return <TenantCustomers key={activeTenant?.id ?? "no-tenant"} />;
+}
+function TenantCustomers() {
+  const { activeTenant, user, hasPermission } = useAuth();
+  const canManage = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("crm.manage")));
+  const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[] | undefined>>({});
   const [customers, setCustomers] = React.useState<Customer[]>([]);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [profile, setProfile] = React.useState<CustomerProfile | null>(null);
@@ -160,18 +170,26 @@ export default function CustomersPage() {
 
   async function createCustomer(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canManage || saving) return;
+    const parsed = customerInputSchema.safeParse({ ...form, status: "ACTIVE" });
+    setFieldErrors({});
+    if (!parsed.success) {
+      setFieldErrors(parsed.error.flatten().fieldErrors);
+      setMessage("Please correct the highlighted customer details.");
+      return;
+    }
     setSaving(true);
 
     try {
-      await apiClient.post<Customer>("/customers", {
-        ...form,
-        status: "ACTIVE"
-      });
+      await apiClient.post<Customer>("/customers", parsed.data);
       setForm(emptyCustomer);
       await loadCustomers();
       setMessage("Customer saved.");
-    } catch {
-      setMessage("Could not save customer. Check the phone number and API status.");
+    } catch (error) {
+      if (error instanceof ApiClientError && error.code === "VALIDATION_ERROR" && error.details && typeof error.details === "object" && "fieldErrors" in error.details) {
+        setFieldErrors(error.details.fieldErrors as Record<string, string[]>);
+      }
+      setMessage(error instanceof Error ? error.message : "Could not save customer. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -231,7 +249,7 @@ export default function CustomersPage() {
           <div className="inline-flex rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             CRM / Customers
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Customers</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Customers</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Manage customer records, tags, notes, timelines, conversations, and leads.
           </p>
@@ -366,30 +384,36 @@ export default function CustomersPage() {
               <Plus className="h-4 w-4 text-muted-foreground" />
               <h2 className="text-sm font-semibold">Create customer</h2>
             </div>
-            <div className="mt-4 space-y-3">
+            <fieldset disabled={!canManage || saving} className="mt-4 space-y-3">
               <input
+                aria-label="Customer name (optional)" aria-invalid={Boolean(fieldErrors.name)} aria-describedby="customer-name-error"
                 value={form.name}
                 onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
-                placeholder="Name"
+                placeholder="Name (optional)"
                 className="h-10 w-full rounded-md border bg-background px-3 text-sm"
               />
+              {fieldErrors.name ? <p id="customer-name-error" role="alert" className="text-xs text-red-500">{fieldErrors.name.join(" ")}</p> : null}
               <input
+                aria-label="Customer email (optional)" aria-invalid={Boolean(fieldErrors.email)} aria-describedby="customer-email-error"
                 value={form.email}
                 onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
-                placeholder="Email"
+                placeholder="Email (optional)"
                 className="h-10 w-full rounded-md border bg-background px-3 text-sm"
               />
+              {fieldErrors.email ? <p id="customer-email-error" role="alert" className="text-xs text-red-500">{fieldErrors.email.join(" ")}</p> : null}
               <input
+                aria-label="Customer phone" aria-invalid={Boolean(fieldErrors.phone)} aria-describedby="customer-phone-error"
                 value={form.phone}
                 onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))}
                 placeholder="Phone"
                 className="h-10 w-full rounded-md border bg-background px-3 text-sm"
                 required
               />
+              {fieldErrors.phone ? <p id="customer-phone-error" role="alert" className="text-xs text-red-500">{fieldErrors.phone.join(" ")}</p> : null}
               <Button type="submit" disabled={saving} className="w-full">
                 Save customer
               </Button>
-            </div>
+            </fieldset>
           </form>
 
           <div className="rounded-lg border bg-card p-4 shadow-sm">

@@ -15,9 +15,14 @@ export type ProviderSendResult = {
   providerMessageId: string | null;
   rawResponse?: unknown;
 };
+export type OutboundTemplate = { name: string; languageCode: string; bodyParameters: string[] };
+export type OutboundMedia = { type: "image" | "document"; url: string };
+export type MediaSendInput = { tenantId: string; connectionId: string; recipient: string; text: string; internalMessageId: string; media: OutboundMedia };
 
 export interface WhatsAppProvider {
   providerType: WhatsAppProviderType;
+  sendMedia?(input: MediaSendInput): Promise<ProviderSendResult>;
+  sendTemplate?(input: { tenantId: string; connectionId: string; recipient: string; template: OutboundTemplate }): Promise<ProviderSendResult>;
 
   connect(input: { tenantId: string; connectionId: string; userId?: string }): Promise<void>;
 

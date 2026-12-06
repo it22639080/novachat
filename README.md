@@ -175,6 +175,52 @@ pnpm dev:super-admin
 
 Run `pnpm dev:worker` in a separate terminal when you need background queue processing for Knowledge Base documents and scheduled usage jobs. The API process intentionally does not run heavy workers, so login and dashboard requests stay responsive.
 
+### Testing dashboard navigation speed
+
+`pnpm dev` runs development servers. A page's first visit can wait for compilation; automatic Next.js link prefetching is enabled in production. Internet signal strength does not determine local compilation time.
+
+To test the dashboard without per-page development compilation, stop its development server first (`Ctrl+C` in that terminal), then run from the repository root:
+
+```powershell
+corepack pnpm build:dashboard
+corepack pnpm start:dashboard
+```
+
+Open [the dashboard](http://localhost:3000). The build command builds only the dashboard and its shared UI/contracts; it does not generate Prisma, migrate, or seed the database. The start command serves the existing standalone build, including its static assets. Keep PostgreSQL, Redis, the API, and any required workers running separately. If you stopped the combined `pnpm dev` command, restart `corepack pnpm dev:api` and `corepack pnpm dev:worker` in separate terminals. Do not run `dev:dashboard` alongside `start:dashboard`: they share port 3000 and the `.next` directory. Rebuild after code or public environment configuration changes. For editing with hot reload, stop the production dashboard and return to `corepack pnpm dev:dashboard`.
+
+Customer routes have a shared loading boundary and sidebar pending indicators. Charts on Overview, Analytics, and Usage load separately from their forms and metrics. API data still reloads with the existing tenant and permission checks; no customer data cache bypasses those checks.
+
+### Keeping a QR-linked WhatsApp session connected
+
+The experimental WhatsApp Web connection runs in the API process, independently of the dashboard browser tab. Credentials and Signal keys are saved encrypted in PostgreSQL. Keep the database and `WHATSAPP_SESSION_ENCRYPTION_KEY` unchanged across restarts; do not regenerate the key or reset the database to resolve a connection problem.
+
+Temporary disconnects retry with increasing delays. `WHATSAPP_WEB_MAX_RECONNECT_ATTEMPTS` sets the number of quick retries (default five), after which retries continue every five minutes. The API also checks for eligible saved sessions every 30 seconds, including sessions interrupted during startup. A crashed API's Redis ownership lease can take up to 90 seconds to expire before another process can resume that session.
+
+Explicit Disconnect/Logout, invalid authentication, and a connection replaced by another session stop automatic reconnect. Reconnect resumes a manually disconnected session; if WhatsApp invalidated the link, use Logout and Delete Session and scan a new QR. Keep only one intended API owner for a linked session. The existing worker ownership rule is unchanged.
+
+For continuous service, the API, PostgreSQL and Redis must stay running on an always-on host. Closing the dashboard is fine; stopping the API or putting the host to sleep interrupts delivery. Saved credentials allow recovery after restart, but cannot prevent WhatsApp from revoking a linked device.
+
+Manual checks using your own test account:
+
+1. Link the QR in Settings and wait for `CONNECTED`. Close and reopen the dashboard; the session should remain connected.
+2. Restart only the API without changing its database or encryption key. The existing session should reconnect without a new QR.
+3. Temporarily disconnect the host's network, restore it, and allow for the retry delay (up to five minutes after repeated failures).
+4. Click Disconnect and wait; it must stay disconnected until Reconnect is selected.
+5. Log out the device from the phone; automatic reconnect must stop and a fresh QR link will be required.
+
+Automated session tests use simulated sockets and storage failures. They do not send real WhatsApp messages or replace an extended live-device stability test.
+
+For a hosted QR deployment:
+
+- Run a persistent API process with sleep/scale-to-zero disabled. Keep one API replica for this deployment; it owns both the QR sockets and their outbound queue. The separate worker handles the other jobs.
+- Configure the host to restart crashed processes. `start:railway` runs the API and worker together and now treats either child's unexpected exit as a failure so that the host can restart the service. Allow at least 45 seconds of termination grace when using this launcher.
+- Keep PostgreSQL data on persistent storage with backups and retain the same session encryption key. Redis ownership commands use a separate connection with five-second timeouts; BullMQ's existing retry behavior is unchanged.
+- The session heartbeat also checks the transport: a silently closed socket or a handshake stuck for two minutes is recovered. Healthy idle connections and an active QR waiting to be scanned are left alone. Baileys' own 30-second keepalive remains enabled.
+- WhatsApp version lookups are shared and cached for six hours after a successful lookup, avoiding a fresh external metadata request for each reconnect. A fallback version is cached for only a minute.
+- API shutdown closes dashboard WebSocket transports, drains outbound work, then saves and closes QR sessions. A browser left open must not block credential saving during a hosting restart.
+
+After deploying, repeat the restart/network/manual-disconnect checks above and run a 24–48-hour test with your own linked number. Hosting has not been deployed or live-device stability verified by these code changes. QR logout/revocation still requires linking again; no code change can guarantee that WhatsApp will never invalidate the session.
+
 ## Docker
 
 Infrastructure only:

@@ -114,6 +114,27 @@ export function createRealtimeServer(app: RequestListener) {
   return httpServer;
 }
 
+export async function closeRealtimeServer(httpServer: HttpServer, drainTimeoutMs = 10_000) {
+  // HTTP close alone waits for upgraded WebSockets. Socket.IO must close its
+  // transports too, otherwise an open dashboard can hold up session shutdown.
+  const realtime = io;
+  io = null;
+  const forceDrain = setTimeout(() => httpServer.closeAllConnections(), drainTimeoutMs);
+  forceDrain.unref();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const done = (error?: Error) => {
+        if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
+        else resolve();
+      };
+      if (realtime) void realtime.close(done).catch(reject);
+      else httpServer.close(done);
+    });
+  } finally {
+    clearTimeout(forceDrain);
+  }
+}
+
 function tenantRoom(tenantId: string) {
   return `tenant:${tenantId}`;
 }

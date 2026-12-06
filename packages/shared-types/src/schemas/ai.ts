@@ -3,6 +3,7 @@ import { paginationQuerySchema } from "./pagination.js";
 
 export const aiProviderSchema = z.enum(["OPENAI", "GEMINI"]);
 export const aiToneSchema = z.enum(["friendly", "professional", "concise", "warm", "playful"]);
+export const businessCategorySchema = z.enum(["GENERAL", "RETAIL", "SALON", "SERVICES", "IT_SERVICES"]);
 
 const createStringListSchema = (maxItemLength: number, maxItems = 40) =>
   z
@@ -21,6 +22,7 @@ export const aiSettingsSchema = z.object({
   modelName: z.string().trim().min(2).max(80).default("gpt-4o-mini"),
   temperature: z.coerce.number().min(0).max(1).default(0.2),
   businessName: z.string().trim().max(120).nullable().optional(),
+  businessCategory: businessCategorySchema.default("GENERAL"),
   businessDescription: z.string().trim().max(6000).nullable().optional(),
   tone: aiToneSchema.default("friendly"),
   supportedLanguages: compactStringListSchema.default(["English"]),

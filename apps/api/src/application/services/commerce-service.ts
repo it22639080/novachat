@@ -1,3 +1,7 @@
+import { assertSubscriptionAccess, billingTransaction } from "./subscription-billing.js";
+import { randomUUID } from "node:crypto";
+import { restoreUnshippedCancellation } from "./inventory-service.js";
+import { whatsAppOutboundService } from "./whatsapp-outbound-service.js";
 import { Prisma, prisma } from "@novachat/database";
 import type {
   AiCommerceToolInput,
@@ -11,7 +15,7 @@ import type {
   ProductsQuery,
   ProductUpdateInput
 } from "@novachat/shared-types";
-import { badRequest, forbidden, notFound } from "../../shared/errors/app-error.js";
+import { badRequest, conflict, forbidden, notFound } from "../../shared/errors/app-error.js";
 import { createPagination } from "../../shared/pagination/create-pagination.js";
 
 type Actor = {
@@ -19,6 +23,23 @@ type Actor = {
 };
 
 const highValueApprovalThreshold = 500_000;
+
+function assertOrderEdit(order: { status: string; confirmedAt?: Date | null; paymentStatus?: string; deliveryStatus?: string }, input: OrderUpdateInput | OrderStatusUpdateInput) {
+  const committed = Boolean(order.confirmedAt) || ["CONFIRMED", "PAID", "FULFILLED"].includes(order.status);
+  if (committed && "items" in input && input.items) throw badRequest("Confirmed order items cannot be changed. Create a new draft for different items.");
+  if (!committed && (input.paymentStatus === "SUCCEEDED" || input.paymentStatus === "REFUNDED" || input.deliveryStatus && ["SHIPPED", "DELIVERED", "RETURNED"].includes(input.deliveryStatus)) && input.status !== "CONFIRMED") throw badRequest("Confirm the order before recording payment or dispatch.");
+  if (input.status === "PAID" && (input.paymentStatus ?? order.paymentStatus) !== "SUCCEEDED") throw badRequest("Record a successful payment before marking the order paid.");
+  if (input.status === "REFUNDED" && (input.paymentStatus ?? order.paymentStatus) !== "REFUNDED") throw badRequest("Record the refund payment status before marking the order refunded.");
+  if (input.status === "FULFILLED" && !["DELIVERED", "NOT_REQUIRED"].includes(input.deliveryStatus ?? order.deliveryStatus ?? "")) throw badRequest("Mark delivery Delivered or Not required before fulfilling the order.");
+  if (order.deliveryStatus === "RETURNED" && input.deliveryStatus && input.deliveryStatus !== "RETURNED") throw badRequest("Returned orders cannot be dispatched again. Create a new order.");
+  if (["CANCELLED", "REFUNDED"].includes(order.status) && (input.paymentStatus === "SUCCEEDED" && input.paymentStatus !== order.paymentStatus || input.deliveryStatus && input.deliveryStatus !== order.deliveryStatus && ["READY", "SHIPPED", "DELIVERED"].includes(input.deliveryStatus))) throw badRequest("Cancelled or refunded orders cannot be paid or dispatched again.");
+  if (!input.status || input.status === order.status) return;
+  // A refund can follow cancellation without reopening the order or reserving stock again.
+  if (order.status === "CANCELLED" && input.status === "REFUNDED") return;
+  if (["CANCELLED", "REFUNDED"].includes(order.status)) throw badRequest("Cancelled or refunded orders cannot be reopened. Create a new draft instead.");
+  if (committed && ["DRAFT", "PENDING"].includes(input.status)) throw badRequest("A confirmed order cannot return to draft or pending.");
+  if (!committed && ["PAID", "FULFILLED"].includes(input.status)) throw badRequest("Confirm the order first to reserve its stock.");
+}
 
 function slugify(value: string) {
   return value
@@ -48,6 +69,8 @@ function serializeProduct(product: ProductRecord) {
     categoryId: product.categoryId,
     category: product.category,
     sku: product.sku,
+    color: product.color,
+    size: product.size,
     name: product.name,
     description: product.description,
     price: toNumber(product.price),
@@ -82,6 +105,8 @@ function serializeOrder(order: OrderRecord) {
     requiresApproval: order.requiresApproval,
     approvedAt: order.approvedAt?.toISOString() ?? null,
     confirmedAt: order.confirmedAt?.toISOString() ?? null,
+    dispatchedAt: order.dispatchedAt?.toISOString() ?? null,
+    stockReviewRequired: order.stockReviewRequired,
     customer: order.customer,
     items: order.items.map((item) => ({
       id: item.id,
@@ -89,6 +114,7 @@ function serializeOrder(order: OrderRecord) {
       name: item.name,
       sku: item.sku,
       quantity: item.quantity,
+      restockedQuantity: item.restockedQuantity,
       unitPrice: toNumber(item.unitPrice),
       lineTotal: toNumber(item.lineTotal)
     })),
@@ -172,7 +198,7 @@ async function resolveOrderItems(
     if (item.productId) {
       const product = await tx.product.findFirst({
         where: { id: item.productId, tenantId, deletedAt: null },
-        select: { id: true, sku: true, name: true, price: true, currency: true, stockQuantity: true, status: true }
+        select: { id: true, sku: true, name: true, color: true, size: true, price: true, currency: true, stockQuantity: true, status: true }
       });
 
       if (!product) {
@@ -181,7 +207,7 @@ async function resolveOrderItems(
 
       resolved.push({
         productId: product.id,
-        name: item.name ?? product.name,
+        name: item.name ?? [product.name, product.color, product.size].filter(Boolean).join(" / "),
         sku: item.sku ?? product.sku,
         quantity: item.quantity,
         unitPrice: item.unitPrice ?? toNumber(product.price),
@@ -223,6 +249,23 @@ async function orderWithRelations(orderId: string) {
   });
 }
 
+async function assertOrderReferences(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  input: { customerId?: string | null | undefined; conversationId?: string | null | undefined }
+) {
+  if (input.customerId && !await tx.customer.findFirst({
+    where: { id: input.customerId, tenantId, deletedAt: null }, select: { id: true }
+  })) {
+    throw notFound("Customer not found in this tenant");
+  }
+  if (input.conversationId && !await tx.conversation.findFirst({
+    where: { id: input.conversationId, tenantId, deletedAt: null }, select: { id: true }
+  })) {
+    throw notFound("Conversation not found in this tenant");
+  }
+}
+
 export class CommerceService {
   async productCategories(tenantId: string) {
     return prisma.productCategory.findMany({
@@ -251,11 +294,15 @@ export class CommerceService {
       ...(query.status ? { status: query.status } : {}),
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(query.color ? { color: { equals: query.color, mode: "insensitive" as const } } : {}),
+      ...(query.size ? { size: { equals: query.size, mode: "insensitive" as const } } : {}),
       ...(query.search
         ? {
             OR: [
               { name: { contains: query.search, mode: "insensitive" as const } },
               { sku: { contains: query.search, mode: "insensitive" as const } },
+              { color: { contains: query.search, mode: "insensitive" as const } },
+              { size: { contains: query.search, mode: "insensitive" as const } },
               { description: { contains: query.search, mode: "insensitive" as const } }
             ]
           }
@@ -276,7 +323,7 @@ export class CommerceService {
     return { items: items.map(serializeProduct), pagination: pagination.meta(total) };
   }
 
-  async createProduct(tenantId: string, input: ProductInput) {
+  async createProduct(tenantId: string, input: ProductInput, actor: Actor = {}) {
     const categoryId = await resolveCategory(tenantId, input);
     const productId = await prisma.$transaction(async (tx) => {
       const product = await tx.product.create({
@@ -284,6 +331,8 @@ export class CommerceService {
           tenantId,
           ...(categoryId !== undefined ? { categoryId } : {}),
           ...(input.sku !== undefined ? { sku: input.sku } : {}),
+          color: input.color || null,
+          size: input.size || null,
           name: input.name,
           ...(input.description !== undefined ? { description: input.description } : {}),
           price: input.price,
@@ -293,6 +342,10 @@ export class CommerceService {
           isActive: input.isActive ?? input.status === "ACTIVE"
         }
       });
+
+      await tx.stockMovement.create({ data: { tenantId, productId: product.id, reference: `opening:${product.id}`,
+        type: "OPENING", quantity: input.stockQuantity, balanceAfter: input.stockQuantity, reason: "Product created",
+        actorUserId: actor.userId ?? null } });
 
       if (input.images.length) {
         await tx.productImage.createMany({
@@ -312,14 +365,12 @@ export class CommerceService {
     return serializeProduct(await productWithRelations(productId));
   }
 
-  async updateProduct(tenantId: string, productId: string, input: ProductUpdateInput) {
-    const existing = await prisma.product.findFirst({ where: { id: productId, tenantId, deletedAt: null } });
-    if (!existing) {
-      throw notFound("Product not found");
-    }
-
+  async updateProduct(tenantId: string, productId: string, input: ProductUpdateInput, actor: Actor = {}) {
     const categoryId = await resolveCategory(tenantId, input);
-    const product = await prisma.$transaction(async (tx) => {
+    const product = await billingTransaction(async (tx) => {
+      const existing = await tx.product.findFirst({ where: { id: productId, tenantId, deletedAt: null } });
+      if (!existing) throw notFound("Product not found");
+      if (input.stockQuantity !== undefined && input.expectedStockQuantity !== undefined && existing.stockQuantity !== input.expectedStockQuantity) throw conflict("Stock changed since you opened this product. Refresh before editing its quantity.");
       if (input.images) {
         await tx.productImage.updateMany({
           where: { tenantId, productId },
@@ -330,6 +381,8 @@ export class CommerceService {
       const data: Prisma.ProductUncheckedUpdateInput = {
         ...(categoryId !== undefined ? { categoryId } : {}),
         ...(input.sku !== undefined ? { sku: input.sku } : {}),
+        ...(input.color !== undefined ? { color: input.color || null } : {}),
+        ...(input.size !== undefined ? { size: input.size || null } : {}),
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.price !== undefined ? { price: input.price } : {}),
@@ -344,6 +397,11 @@ export class CommerceService {
         where: { id: productId },
         data
       });
+      if (input.stockQuantity !== undefined && input.stockQuantity !== existing.stockQuantity) {
+        await tx.stockMovement.create({ data: { tenantId, productId, reference: `edit:${randomUUID()}`, type: "ADJUSTMENT",
+          quantity: input.stockQuantity - existing.stockQuantity, balanceAfter: input.stockQuantity,
+          reason: input.stockReason ?? "Product stock edited", actorUserId: actor.userId ?? null } });
+      }
 
       if (input.images?.length) {
         await tx.productImage.createMany({
@@ -424,8 +482,25 @@ export class CommerceService {
     return serializeOrder(order);
   }
 
-  async createOrder(tenantId: string, input: OrderInput, actor: Actor) {
-    const orderId = await prisma.$transaction(async (tx) => {
+  async createOrder(tenantId: string, input: OrderInput, actor: Actor, idempotencyId?: string, quote?: { productId: string; price: number; currency: string }) {
+    if (!["DRAFT", "PENDING"].includes(input.status)) throw badRequest("Create a draft or pending order first, then confirm it to reserve stock.");
+    assertOrderEdit({ status: "DRAFT" }, input);
+    const orderId = await billingTransaction(async (tx) => {
+      if (idempotencyId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext('orders'))`;
+        const existing = await tx.order.findFirst({ where: { id: idempotencyId, tenantId, deletedAt: null }, select: { id: true } });
+        if (existing) return existing.id;
+        await assertSubscriptionAccess(tenantId, tx);
+        const customer = await tx.customer.findFirst({ where: { id: input.customerId ?? "", tenantId, deletedAt: null, status: "ACTIVE" }, select: { id: true } });
+        if (!customer) throw forbidden("Customer messaging is unavailable.");
+      }
+      await assertOrderReferences(tx, tenantId, input);
+      if (quote) {
+        const product = await tx.product.findFirst({ where: { id: quote.productId, tenantId, deletedAt: null, status: "ACTIVE" } });
+        if (!product || Number(product.price) !== quote.price || product.currency !== quote.currency || product.stockQuantity < input.items.reduce((sum, item) => sum + item.quantity, 0)) {
+          throw badRequest("The product price or availability changed. Please start again to confirm current details.");
+        }
+      }
       const items = await resolveOrderItems(tx, tenantId, input.items);
       const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
       const requiresApproval = input.requiresApproval ?? subtotal >= highValueApprovalThreshold;
@@ -435,6 +510,7 @@ export class CommerceService {
         data: {
           tenantId,
           orderNumber,
+          ...(idempotencyId ? { id: idempotencyId } : {}),
           ...(input.customerId !== undefined ? { customerId: input.customerId } : {}),
           ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
           ...(input.customerName !== undefined ? { customerName: input.customerName } : {}),
@@ -476,6 +552,13 @@ export class CommerceService {
         },
       });
 
+      const owners = await tx.tenantMember.findMany({ where: { tenantId, deletedAt: null, status: "ACTIVE", role: { in: ["OWNER", "ADMIN"] } }, select: { userId: true } });
+      if (owners.length) await tx.notification.createMany({ data: owners.map(owner => ({
+        tenantId, userId: owner.userId, title: "New customer order",
+        body: `${orderNumber} · ${input.currency} ${subtotal.toFixed(2)} · ${input.status.toLowerCase()}`,
+        metadata: { orderId: order.id, source: input.source }
+      })) });
+
       return order.id;
     });
 
@@ -483,12 +566,15 @@ export class CommerceService {
   }
 
   async updateOrder(tenantId: string, orderId: string, input: OrderUpdateInput, actor: Actor) {
-    const existing = await prisma.order.findFirst({ where: { id: orderId, tenantId, deletedAt: null } });
-    if (!existing) {
-      throw notFound("Order not found");
-    }
-
-    const updatedOrderId = await prisma.$transaction(async (tx) => {
+    const updatedOrderId = await billingTransaction(async (tx) => {
+      const existing = await tx.order.findFirst({ where: { id: orderId, tenantId, deletedAt: null } });
+      if (!existing) throw notFound("Order not found");
+      assertOrderEdit(existing, input);
+      if (input.status === "CONFIRMED" && ["DRAFT", "PENDING"].includes(existing.status)) throw badRequest("Save the draft, then use Confirm order to reserve stock.");
+      await assertOrderReferences(tx, tenantId, {
+        customerId: input.customerId ?? existing.customerId,
+        conversationId: input.conversationId ?? existing.conversationId
+      });
       let totals: { subtotalAmount?: number; totalAmount?: number } = {};
       if (input.items) {
         const items = await resolveOrderItems(tx, tenantId, input.items);
@@ -529,6 +615,7 @@ export class CommerceService {
         ...(input.status !== undefined ? { status: input.status } : {}),
         ...(input.paymentStatus !== undefined ? { paymentStatus: input.paymentStatus } : {}),
         ...(input.deliveryStatus !== undefined ? { deliveryStatus: input.deliveryStatus } : {}),
+        ...(!existing.dispatchedAt && input.deliveryStatus && ["SHIPPED", "DELIVERED", "RETURNED"].includes(input.deliveryStatus) ? { dispatchedAt: new Date() } : {}),
         ...(input.currency !== undefined ? { currency: input.currency } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         ...(input.requiresApproval !== undefined ? { requiresApproval: input.requiresApproval } : {}),
@@ -539,6 +626,9 @@ export class CommerceService {
         where: { id: orderId },
         data
       });
+      if (input.status === "CANCELLED" && existing.status !== "CANCELLED") {
+        await restoreUnshippedCancellation(tx, tenantId, { ...existing, deliveryStatus: input.deliveryStatus ?? existing.deliveryStatus }, actor);
+      }
 
       return orderId;
     });
@@ -552,16 +642,27 @@ export class CommerceService {
       throw notFound("Order not found");
     }
 
-    await prisma.$transaction([
-      prisma.order.update({
+    assertOrderEdit(order, input);
+    if (input.status === "CONFIRMED" && ["DRAFT", "PENDING"].includes(order.status)) return this.confirmOrder(tenantId, orderId, actor, input);
+
+    await billingTransaction(async tx => {
+      const current = await tx.order.findFirst({ where: { id: orderId, tenantId, deletedAt: null } });
+      if (!current) throw notFound("Order not found");
+      assertOrderEdit(current, input);
+      if (input.status === "CONFIRMED" && ["DRAFT", "PENDING"].includes(current.status)) throw badRequest("Use Confirm order to reserve stock.");
+      await tx.order.update({
         where: { id: orderId },
         data: {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.paymentStatus !== undefined ? { paymentStatus: input.paymentStatus } : {}),
-          ...(input.deliveryStatus !== undefined ? { deliveryStatus: input.deliveryStatus } : {})
+          ...(input.deliveryStatus !== undefined ? { deliveryStatus: input.deliveryStatus } : {}),
+          ...(!current.dispatchedAt && input.deliveryStatus && ["SHIPPED", "DELIVERED", "RETURNED"].includes(input.deliveryStatus) ? { dispatchedAt: new Date() } : {})
         }
-      }),
-      prisma.orderTimelineEvent.create({
+      });
+      if (input.status === "CANCELLED" && current.status !== "CANCELLED") {
+        await restoreUnshippedCancellation(tx, tenantId, { ...current, deliveryStatus: input.deliveryStatus ?? current.deliveryStatus }, actor);
+      }
+      await tx.orderTimelineEvent.create({
         data: {
           tenantId,
           orderId,
@@ -570,8 +671,8 @@ export class CommerceService {
           message: input.note ?? "Order status updated",
           metadata: input as Prisma.InputJsonValue
         }
-      })
-    ]);
+      });
+    });
 
     return serializeOrder(await orderWithRelations(orderId));
   }
@@ -601,8 +702,8 @@ export class CommerceService {
     return serializeOrder(await orderWithRelations(orderId));
   }
 
-  async confirmOrder(tenantId: string, orderId: string, actor: Actor) {
-    const confirmedOrderId = await prisma.$transaction(async (tx) => {
+  async confirmOrder(tenantId: string, orderId: string, actor: Actor, statusInput?: OrderStatusUpdateInput) {
+    const confirmedOrderId = await billingTransaction(async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId, tenantId, deletedAt: null },
         include: { items: { where: { deletedAt: null } } }
@@ -632,17 +733,24 @@ export class CommerceService {
         if (!product || product.stockQuantity < item.quantity) {
           throw badRequest(`Not enough stock for ${item.name}`);
         }
-        await tx.product.update({
-          where: { id: item.productId },
+        const reserved = await tx.product.updateMany({
+          where: { id: item.productId, tenantId, deletedAt: null, stockQuantity: { gte: item.quantity }, status: "ACTIVE", isActive: true },
           data: { stockQuantity: { decrement: item.quantity } }
         });
+        if (reserved.count !== 1) throw badRequest(`Not enough available stock for ${item.name}`);
+        await tx.stockMovement.create({ data: { tenantId, productId: item.productId, orderId, orderItemId: item.id,
+          reference: `confirm:${item.id}`, type: "ORDER_CONFIRMED", quantity: -item.quantity,
+          balanceAfter: product.stockQuantity - item.quantity, reason: `Stock reserved for ${order.orderNumber ?? order.id}`, actorUserId: actor.userId ?? null } });
       }
 
       await tx.order.update({
         where: { id: orderId },
         data: {
           status: "CONFIRMED",
-          confirmedAt: new Date()
+          confirmedAt: new Date(),
+          ...(statusInput?.paymentStatus ? { paymentStatus: statusInput.paymentStatus } : {}),
+          ...(statusInput?.deliveryStatus ? { deliveryStatus: statusInput.deliveryStatus } : {})
+          , ...(statusInput?.deliveryStatus && ["SHIPPED", "DELIVERED", "RETURNED"].includes(statusInput.deliveryStatus) ? { dispatchedAt: new Date() } : {})
         }
       });
 
@@ -652,7 +760,7 @@ export class CommerceService {
           orderId,
           actorUserId: actor.userId ?? null,
           type: "ORDER_CONFIRMED",
-          message: "Order confirmed by staff"
+          message: statusInput?.note ?? "Order confirmed by staff"
         }
       });
 
@@ -660,6 +768,17 @@ export class CommerceService {
     });
 
     return serializeOrder(await orderWithRelations(confirmedOrderId));
+  }
+
+  async confirmationConversations(tenantId: string, orderId: string) {
+    const order = await prisma.order.findFirst({ where: { id: orderId, tenantId, deletedAt: null } });
+    if (!order) throw notFound("Order not found");
+    const digits = order.customerPhone?.replace(/\D/g, "");
+    if (!order.customerId && !digits) return [];
+    return prisma.conversation.findMany({ where: { tenantId, deletedAt: null,
+      ...(order.customerId ? { customerId: order.customerId } : { customer: { phone: { in: [digits!, `+${digits}`, order.customerPhone!] } } }) },
+      select: { id: true, subject: true, whatsappAccount: { select: { phoneNumberId: true, displayName: true, displayPhoneNumber: true } } },
+      orderBy: { lastMessageAt: "desc" }, take: 100 });
   }
 
   async sendConfirmation(tenantId: string, orderId: string, input: OrderConfirmationInput, actor: Actor) {
@@ -671,24 +790,35 @@ export class CommerceService {
       throw notFound("Order not found");
     }
 
+    if (!order.confirmedAt || ["CANCELLED", "REFUNDED"].includes(order.status)) throw badRequest("Confirm an active order before sending its confirmation.");
+    const conversationId = input.conversationId ?? order.conversationId;
+    if (!conversationId) throw badRequest("Select a conversation with this customer before sending confirmation.");
+    const conversation = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId, deletedAt: null }, include: { customer: true, whatsappAccount: true } });
+    if (!conversation) throw notFound("Conversation not found in this workspace.");
+    const phone = (value: string | null | undefined) => value?.replace(/\D/g, "");
+    if (order.customerId ? conversation.customerId !== order.customerId : !phone(order.customerPhone) || phone(order.customerPhone) !== phone(conversation.customer.phone)) throw badRequest("Select a conversation belonging to this order's customer.");
+    const simulated = !conversation.whatsappAccount || conversation.whatsappAccount.phoneNumberId === "simulator";
+    if (simulated !== (input.channel === "SIMULATOR")) throw badRequest("The selected conversation does not match the confirmation channel.");
+
     const message =
       input.message ??
       `Order ${order.orderNumber ?? order.id} confirmation: ${order.items
         .map((item) => `${item.quantity} x ${item.name}`)
         .join(", ")}. Total ${order.currency} ${Number(order.totalAmount).toFixed(2)}.`;
 
+    const delivery = await whatsAppOutboundService.enqueueConversationText({ tenantId, conversationId, text: message, origin: "AGENT" });
     await prisma.orderTimelineEvent.create({
       data: {
         tenantId,
         orderId,
         actorUserId: actor.userId ?? null,
-        type: "CONFIRMATION_SENT",
-        message: `Confirmation queued via ${input.channel}`,
-        metadata: { channel: input.channel, message }
+        type: delivery.queued ? "CONFIRMATION_QUEUED" : "CONFIRMATION_SIMULATED",
+        message: delivery.queued ? "WhatsApp confirmation queued. Check the Inbox for delivery status." : "Confirmation added to the simulator conversation.",
+        metadata: { channel: input.channel, messageId: delivery.message.id, conversationId }
       }
     });
 
-    return { sent: true, channel: input.channel, message };
+    return { queued: delivery.queued, simulated: !delivery.queued, channel: input.channel, conversationId, messageId: delivery.message.id };
   }
 }
 

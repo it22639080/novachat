@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -284,7 +285,7 @@ export default function CampaignsPage() {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <Badge variant="neutral" className="mb-3">Official WhatsApp only</Badge>
-          <h1 className="text-3xl font-semibold tracking-tight">Campaigns</h1>
+          <PageTitle className="text-3xl font-semibold tracking-tight">Campaigns</PageTitle>
           <p className="mt-2 max-w-3xl text-muted-foreground">
             Build compliant WhatsApp template campaigns, segment opted-in audiences, schedule sends, and track delivery health.
           </p>
@@ -352,7 +353,7 @@ export default function CampaignsPage() {
                         </p>
                       </div>
                       <div className="flex gap-2">
-                        <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); void sendNow(campaign); }} disabled={saving || campaign.status === "RUNNING"}>
+                        <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); void sendNow(campaign); }} disabled={saving || !["DRAFT", "SCHEDULED", "PAUSED"].includes(campaign.status)}>
                           <Send className="h-4 w-4" /> Send
                         </Button>
                         <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); void stopCampaign(campaign); }} disabled={saving || !["SCHEDULED", "RUNNING", "PAUSED"].includes(campaign.status)}>
@@ -494,12 +495,12 @@ export default function CampaignsPage() {
                       <div className="rounded-md border p-2"><p className="text-muted-foreground">Failed</p><p className="font-semibold">{selectedCampaign.recipientStats.failed}</p></div>
                     </div>
                     <input type="datetime-local" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={campaignForm.scheduleAt} onChange={(event) => setCampaignForm((current) => ({ ...current, scheduleAt: event.target.value }))} />
-                    <Button className="w-full" variant="outline" onClick={() => void scheduleCampaign()} disabled={saving || !campaignForm.scheduleAt}>
+                    <Button className="w-full" variant="outline" onClick={() => void scheduleCampaign()} disabled={saving || !campaignForm.scheduleAt || !["DRAFT", "SCHEDULED", "PAUSED"].includes(selectedCampaign.status)}>
                       <CalendarClock className="h-4 w-4" /> Schedule selected campaign
                     </Button>
                     <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">
                       <CheckCircle2 className="mr-2 inline h-4 w-4" />
-                      Opt-in and opt-out filters are applied before recipients are created.
+                      Consent is checked when the audience is created and again before each send. Cancelling stops remaining sends; messages already being sent cannot be recalled.
                     </div>
                   </>
                 ) : (

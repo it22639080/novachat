@@ -1,12 +1,15 @@
 import {
   AreaChart,
   Bot,
+  Bell,
   CalendarDays,
   ContactRound,
   CreditCard,
   Database,
   FlaskConical,
   Gauge,
+  Globe,
+  ClipboardList,
   Inbox,
   Megaphone,
   Package,
@@ -20,6 +23,9 @@ import {
 
 export const navigationItems = [
   { title: "Overview", href: "/dashboard", icon: AreaChart },
+  { title: "Business website", href: "/business", icon: Globe },
+  { title: "Daily reports", href: "/business-reports", icon: ClipboardList },
+  { title: "Notifications", href: "/notifications", icon: Bell },
   { title: "Simulator", href: "/simulator", icon: FlaskConical },
   { title: "Inbox", href: "/inbox", icon: Inbox },
   { title: "Customers", href: "/customers", icon: ContactRound },

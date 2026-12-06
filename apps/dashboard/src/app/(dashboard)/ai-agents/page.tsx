@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -92,11 +93,9 @@ const toolOptions = [
   "search_products",
   "check_product_availability",
   "create_draft_order",
-  "confirm_order",
-  "get_order_status",
+  "list_services",
   "check_available_slots",
   "book_appointment",
-  "reschedule_appointment",
   "handover_to_human"
 ];
 
@@ -336,9 +335,10 @@ export default function AiAgentsPage() {
             <Brain className="h-3.5 w-3.5" />
             AI Agent Platform
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">AI Agent Builder</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">AI Agent Builder</PageTitle>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Build specialized agents for sales, support, bookings, orders, and industry workflows with tenant-scoped knowledge and tools.
+            Create a team of AI specialists for your sales, support, orders, and bookings.
+            {" "}Business category and service policies are shared with the AI Assistant settings. Each agent keeps its own additional instructions.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -356,13 +356,13 @@ export default function AiAgentsPage() {
       {notice ? <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">{notice}</div> : null}
 
       {loading ? (
-        <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)_380px]">
+        <div className="grid gap-5 2xl:grid-cols-[280px_minmax(0,1fr)_340px]">
           <Skeleton className="h-[720px] rounded-lg" />
           <Skeleton className="h-[720px] rounded-lg" />
           <Skeleton className="h-[720px] rounded-lg" />
         </div>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)_380px]">
+        <div className="grid gap-5 2xl:grid-cols-[280px_minmax(0,1fr)_340px]">
           <aside className="space-y-4">
             <section className="rounded-lg border bg-card p-4 shadow-sm">
               <div className="flex items-center gap-2">
@@ -488,6 +488,7 @@ export default function AiAgentsPage() {
                   </Field>
                 </div>
 
+                <p className="text-xs text-muted-foreground">An active agent assigned to a WhatsApp account handles that channel. One unassigned active agent can serve as the workspace default. Saving changes to an active agent changes live behavior. Enable create_draft_order or book_appointment in both tools and allowed actions to save confirmed requests.</p>
                 <Field label="Handover rules">
                   <textarea className="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm" value={listToText(selected.handoverRules)} onChange={(event) => updateSelected({ handoverRules: textToList(event.target.value) })} />
                 </Field>
@@ -543,6 +544,7 @@ export default function AiAgentsPage() {
                 <MessageSquareText className="h-4 w-4 text-muted-foreground" />
                 <h2 className="text-sm font-semibold">Test playground</h2>
               </div>
+              <p className="mt-2 text-xs text-muted-foreground">Uses saved settings and real read tools. Orders, bookings and handovers are previews here. Test confirmations in Simulator or WhatsApp.</p>
               <textarea className="mt-3 min-h-28 w-full rounded-md border bg-background px-3 py-2 text-sm" value={testMessage} onChange={(event) => setTestMessage(event.target.value)} />
               <Button className="mt-3 w-full" onClick={() => void testAgent()} disabled={!selected}>
                 <Send className="h-4 w-4" />

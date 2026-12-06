@@ -11,6 +11,9 @@ import { BillingController } from "../controllers/billing-controller.js";
 import { CampaignController } from "../controllers/campaign-controller.js";
 import { ChatbotController } from "../controllers/chatbot-controller.js";
 import { CommerceController } from "../controllers/commerce-controller.js";
+import { DashboardController } from "../controllers/dashboard-controller.js";
+import { BusinessController } from "../controllers/business-controller.js";
+import { WebPushController } from "../controllers/web-push-controller.js";
 import { CrmController } from "../controllers/crm-controller.js";
 import { InboxController } from "../controllers/inbox-controller.js";
 import { KnowledgeController } from "../controllers/knowledge-controller.js";
@@ -27,6 +30,7 @@ import { requirePermission } from "../middleware/require-permission.js";
 import { requireRole } from "../middleware/require-role.js";
 import { requireSuperAdmin } from "../middleware/require-super-admin.js";
 import { tenantContext } from "../middleware/tenant-context.js";
+import { requireVerifiedWhatsAppWebhook } from "../middleware/whatsapp-webhook-signature.js";
 import { createRateLimiter } from "../middleware/security.js";
 import { asyncHandler } from "../../shared/http/async-handler.js";
 import { env } from "../../config/env.js";
@@ -45,6 +49,9 @@ const crmController = new CrmController();
 const commerceController = new CommerceController();
 const appointmentController = new AppointmentController();
 const analyticsController = new AnalyticsController();
+const dashboardController = new DashboardController();
+const businessController = new BusinessController();
+const webPushController = new WebPushController();
 const chatbotController = new ChatbotController();
 const campaignController = new CampaignController();
 const billingController = new BillingController();
@@ -76,9 +83,21 @@ apiRouter.get("/health", (_req, res) => {
 });
 
 apiRouter.post("/auth/register", asyncHandler(authController.register.bind(authController)));
+apiRouter.get("/public/businesses/:slug", asyncHandler(businessController.publicBusiness.bind(businessController)));
+apiRouter.get("/business/profile", authenticate, tenantContext, asyncHandler(businessController.profile.bind(businessController)));
+apiRouter.put("/business/profile", authenticate, tenantContext, requirePermission("tenant.manage"), asyncHandler(businessController.updateProfile.bind(businessController)));
+apiRouter.get("/business/report", authenticate, tenantContext, asyncHandler(businessController.report.bind(businessController)));
+apiRouter.get("/notifications", authenticate, tenantContext, asyncHandler(businessController.notifications.bind(businessController)));
+apiRouter.get("/push/config", authenticate, tenantContext, asyncHandler(webPushController.config.bind(webPushController)));
+apiRouter.post("/push/status", authenticate, tenantContext, asyncHandler(webPushController.status.bind(webPushController)));
+apiRouter.post("/push/subscribe", authenticate, tenantContext, asyncHandler(webPushController.subscribe.bind(webPushController)));
+apiRouter.post("/push/test", authenticate, tenantContext, asyncHandler(webPushController.test.bind(webPushController)));
+// Opt-out must work even after a member loses access to their former workspace.
+apiRouter.post("/push/unsubscribe", authenticate, asyncHandler(webPushController.unsubscribe.bind(webPushController)));
 apiRouter.post("/auth/login", asyncHandler(authController.login.bind(authController)));
 apiRouter.post("/auth/logout", asyncHandler(authController.logout.bind(authController)));
 apiRouter.post("/auth/refresh", asyncHandler(authController.refresh.bind(authController)));
+apiRouter.post("/auth/resend-verification", asyncHandler(authController.resendVerification.bind(authController)));
 apiRouter.post("/auth/verify-email", asyncHandler(authController.verifyEmail.bind(authController)));
 apiRouter.post(
   "/auth/forgot-password",
@@ -93,6 +112,7 @@ apiRouter.get(
 );
 apiRouter.post(
   "/webhooks/whatsapp",
+  requireVerifiedWhatsAppWebhook,
   asyncHandler(whatsAppController.handleWebhook.bind(whatsAppController))
 );
 apiRouter.post(
@@ -131,18 +151,24 @@ apiRouter.post(
   "/billing/subscribe",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(billingController.subscribe.bind(billingController))
 );
 apiRouter.post(
   "/billing/upgrade",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(billingController.upgrade.bind(billingController))
 );
 apiRouter.post(
   "/billing/cancel",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(billingController.cancel.bind(billingController))
 );
 apiRouter.get(
@@ -161,6 +187,8 @@ apiRouter.post(
   "/billing/payment-proofs",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(billingController.paymentProof.bind(billingController))
 );
 apiRouter.get(
@@ -174,6 +202,8 @@ apiRouter.post(
   "/whatsapp/accounts",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(whatsAppController.createAccount.bind(whatsAppController))
 );
 apiRouter.get(
@@ -192,18 +222,23 @@ apiRouter.patch(
   "/whatsapp/accounts/:id",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(whatsAppController.updateAccount.bind(whatsAppController))
 );
 apiRouter.delete(
   "/whatsapp/accounts/:id",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(whatsAppController.deleteAccount.bind(whatsAppController))
 );
 apiRouter.post(
   "/whatsapp/send-text",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(whatsAppController.sendText.bind(whatsAppController))
@@ -212,6 +247,7 @@ apiRouter.post(
   "/whatsapp/send-media",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(whatsAppController.sendMedia.bind(whatsAppController))
@@ -220,6 +256,7 @@ apiRouter.post(
   "/whatsapp/send-template",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(whatsAppController.sendTemplate.bind(whatsAppController))
@@ -228,6 +265,7 @@ apiRouter.post(
   "/whatsapp/send-buttons",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(whatsAppController.sendButtons.bind(whatsAppController))
@@ -236,6 +274,7 @@ apiRouter.post(
   "/whatsapp/send-list",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(whatsAppController.sendList.bind(whatsAppController))
@@ -251,6 +290,7 @@ apiRouter.post(
   "/whatsapp/web/connect",
   authenticate,
   tenantContext,
+  requirePermission("tenant.manage"),
   requireRole(["OWNER", "ADMIN"]),
   asyncHandler(whatsAppWebController.connect.bind(whatsAppWebController))
 );
@@ -258,6 +298,7 @@ apiRouter.post(
   "/whatsapp/web/reconnect",
   authenticate,
   tenantContext,
+  requirePermission("tenant.manage"),
   requireRole(["OWNER", "ADMIN"]),
   asyncHandler(whatsAppWebController.reconnect.bind(whatsAppWebController))
 );
@@ -265,6 +306,7 @@ apiRouter.post(
   "/whatsapp/web/disconnect",
   authenticate,
   tenantContext,
+  requirePermission("tenant.manage"),
   requireRole(["OWNER", "ADMIN"]),
   asyncHandler(whatsAppWebController.disconnect.bind(whatsAppWebController))
 );
@@ -272,6 +314,7 @@ apiRouter.post(
   "/whatsapp/web/logout",
   authenticate,
   tenantContext,
+  requirePermission("tenant.manage"),
   requireRole(["OWNER", "ADMIN"]),
   asyncHandler(whatsAppWebController.logout.bind(whatsAppWebController))
 );
@@ -287,18 +330,24 @@ apiRouter.post(
   metaEmbeddedSignupRateLimiter,
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(metaEmbeddedSignupController.callback.bind(metaEmbeddedSignupController))
 );
 apiRouter.post(
   "/meta/embedded-signup/complete",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(metaEmbeddedSignupController.complete.bind(metaEmbeddedSignupController))
 );
 apiRouter.post(
   "/meta/embedded-signup/disconnect",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(metaEmbeddedSignupController.disconnect.bind(metaEmbeddedSignupController))
 );
 apiRouter.get(
@@ -311,6 +360,8 @@ apiRouter.post(
   "/meta/embedded-signup/health-check",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(metaEmbeddedSignupController.healthCheck.bind(metaEmbeddedSignupController))
 );
 
@@ -318,6 +369,7 @@ apiRouter.post(
   "/simulator/customers",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(simulatorController.createCustomer.bind(simulatorController))
 );
 apiRouter.get(
@@ -330,6 +382,7 @@ apiRouter.post(
   "/simulator/incoming-message",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(simulatorController.incomingMessage.bind(simulatorController))
@@ -338,6 +391,7 @@ apiRouter.post(
   "/simulator/outgoing-message",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(simulatorController.outgoingMessage.bind(simulatorController))
@@ -352,6 +406,8 @@ apiRouter.post(
   "/simulator/reset",
   authenticate,
   tenantContext,
+  requireRole(["OWNER", "ADMIN"]),
+  requirePermission("tenant.manage"),
   asyncHandler(simulatorController.reset.bind(simulatorController))
 );
 
@@ -365,12 +421,14 @@ apiRouter.patch(
   "/ai/settings",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiController.updateSettings.bind(aiController))
 );
 apiRouter.post(
   "/ai/test-reply",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(aiController.testReply.bind(aiController))
@@ -385,6 +443,7 @@ apiRouter.patch(
   "/conversations/:id/ai-toggle",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(aiController.toggleConversation.bind(aiController))
 );
 
@@ -404,6 +463,7 @@ apiRouter.post(
   "/ai-agents",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.create.bind(aiAgentController))
 );
 apiRouter.get(
@@ -416,12 +476,14 @@ apiRouter.patch(
   "/ai-agents/:id",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.update.bind(aiAgentController))
 );
 apiRouter.delete(
   "/ai-agents/:id",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.delete.bind(aiAgentController))
 );
 apiRouter.get(
@@ -434,24 +496,28 @@ apiRouter.post(
   "/ai-agents/:id/versions",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.createVersion.bind(aiAgentController))
 );
 apiRouter.post(
   "/ai-agents/:id/activate",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.activate.bind(aiAgentController))
 );
 apiRouter.post(
   "/ai-agents/:id/deactivate",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(aiAgentController.deactivate.bind(aiAgentController))
 );
 apiRouter.post(
   "/ai-agents/:id/test",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(aiAgentController.test.bind(aiAgentController))
@@ -461,6 +527,7 @@ apiRouter.post(
   "/ai/commerce-tools",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.executeAiTool.bind(commerceController))
 );
 
@@ -468,6 +535,7 @@ apiRouter.post(
   "/ai/appointment-tools",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.executeAiTool.bind(appointmentController))
 );
 
@@ -521,6 +589,13 @@ apiRouter.get(
 );
 
 apiRouter.get(
+  "/dashboard/overview",
+  authenticate,
+  tenantContext,
+  asyncHandler(dashboardController.overview.bind(dashboardController))
+);
+
+apiRouter.get(
   "/chatbots",
   authenticate,
   tenantContext,
@@ -530,6 +605,7 @@ apiRouter.post(
   "/chatbots",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.createChatbot.bind(chatbotController))
 );
 apiRouter.get(
@@ -542,30 +618,35 @@ apiRouter.patch(
   "/chatbots/:id",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.updateChatbot.bind(chatbotController))
 );
 apiRouter.delete(
   "/chatbots/:id",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.deleteChatbot.bind(chatbotController))
 );
 apiRouter.post(
   "/chatbots/:id/flows",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.saveFlow.bind(chatbotController))
 );
 apiRouter.post(
   "/chatbots/:id/publish",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.publish.bind(chatbotController))
 );
 apiRouter.post(
   "/chatbots/:id/test",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(chatbotController.test.bind(chatbotController))
 );
 
@@ -579,6 +660,7 @@ apiRouter.post(
   "/campaigns",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.createCampaign.bind(campaignController))
 );
 apiRouter.get(
@@ -591,24 +673,28 @@ apiRouter.patch(
   "/campaigns/:id",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.updateCampaign.bind(campaignController))
 );
 apiRouter.delete(
   "/campaigns/:id",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.deleteCampaign.bind(campaignController))
 );
 apiRouter.post(
   "/campaigns/:id/schedule",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.schedule.bind(campaignController))
 );
 apiRouter.post(
   "/campaigns/:id/send-now",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(campaignController.sendNow.bind(campaignController))
@@ -617,6 +703,7 @@ apiRouter.post(
   "/campaigns/:id/stop",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.stop.bind(campaignController))
 );
 apiRouter.get(
@@ -635,6 +722,7 @@ apiRouter.post(
   "/templates",
   authenticate,
   tenantContext,
+  requirePermission("campaigns.manage"),
   asyncHandler(campaignController.createTemplate.bind(campaignController))
 );
 
@@ -648,18 +736,21 @@ apiRouter.post(
   "/services",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.createService.bind(appointmentController))
 );
 apiRouter.patch(
   "/services/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.updateService.bind(appointmentController))
 );
 apiRouter.delete(
   "/services/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.deleteService.bind(appointmentController))
 );
 apiRouter.get(
@@ -672,6 +763,7 @@ apiRouter.post(
   "/staff-availability",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.createStaffAvailability.bind(appointmentController))
 );
 apiRouter.get(
@@ -690,24 +782,28 @@ apiRouter.post(
   "/appointments",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.createAppointment.bind(appointmentController))
 );
 apiRouter.patch(
   "/appointments/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.updateAppointment.bind(appointmentController))
 );
 apiRouter.delete(
   "/appointments/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.deleteAppointment.bind(appointmentController))
 );
 apiRouter.post(
   "/appointments/:id/send-reminder",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(appointmentController.sendReminder.bind(appointmentController))
 );
 
@@ -721,6 +817,7 @@ apiRouter.post(
   "/product-categories",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.createProductCategory.bind(commerceController))
 );
 apiRouter.get(
@@ -733,18 +830,29 @@ apiRouter.post(
   "/products",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.createProduct.bind(commerceController))
 );
+apiRouter.get("/products/:id/stock-movements", authenticate, tenantContext,
+  asyncHandler(commerceController.stockHistory.bind(commerceController)));
+apiRouter.post("/products/:id/stock-adjustments", authenticate, tenantContext, requirePermission("commerce.manage"),
+  asyncHandler(commerceController.adjustStock.bind(commerceController)));
+apiRouter.post("/orders/:id/restock", authenticate, tenantContext, requirePermission("commerce.manage"),
+  asyncHandler(commerceController.restockOrder.bind(commerceController)));
+apiRouter.get("/orders/:id/confirmation-conversations", authenticate, tenantContext, requirePermission("commerce.manage"),
+  asyncHandler(commerceController.confirmationConversations.bind(commerceController)));
 apiRouter.patch(
   "/products/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.updateProduct.bind(commerceController))
 );
 apiRouter.delete(
   "/products/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.deleteProduct.bind(commerceController))
 );
 apiRouter.get(
@@ -757,6 +865,7 @@ apiRouter.post(
   "/orders",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.createOrder.bind(commerceController))
 );
 apiRouter.get(
@@ -769,24 +878,28 @@ apiRouter.patch(
   "/orders/:id",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.updateOrder.bind(commerceController))
 );
 apiRouter.patch(
   "/orders/:id/status",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.updateOrderStatus.bind(commerceController))
 );
 apiRouter.post(
   "/orders/:id/confirm",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.confirmOrder.bind(commerceController))
 );
 apiRouter.post(
   "/orders/:id/send-confirmation",
   authenticate,
   tenantContext,
+  requirePermission("commerce.manage"),
   asyncHandler(commerceController.sendConfirmation.bind(commerceController))
 );
 
@@ -794,6 +907,7 @@ apiRouter.post(
   "/knowledge/documents",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(knowledgeController.create.bind(knowledgeController))
@@ -814,24 +928,28 @@ apiRouter.delete(
   "/knowledge/documents/:id",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(knowledgeController.delete.bind(knowledgeController))
 );
 apiRouter.post(
   "/knowledge/documents/:id/reprocess",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(knowledgeController.reprocess.bind(knowledgeController))
 );
 apiRouter.post(
   "/knowledge/test-search",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   asyncHandler(knowledgeController.testSearch.bind(knowledgeController))
 );
 apiRouter.post(
   "/knowledge/test-answer",
   authenticate,
   tenantContext,
+  requirePermission("ai.manage"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(knowledgeController.testAnswer.bind(knowledgeController))
@@ -995,6 +1113,18 @@ apiRouter.get(
   asyncHandler(adminPlatformController.subscriptions.bind(adminPlatformController))
 );
 apiRouter.get(
+  "/admin/tenants/:tenantId/subscription",
+  authenticate,
+  requireSuperAdmin,
+  asyncHandler(adminPlatformController.tenantSubscription.bind(adminPlatformController))
+);
+apiRouter.post(
+  "/admin/tenants/:tenantId/subscription/renew",
+  authenticate,
+  requireSuperAdmin,
+  asyncHandler(adminPlatformController.renewTenantSubscription.bind(adminPlatformController))
+);
+apiRouter.get(
   "/admin/invoices",
   authenticate,
   requireSuperAdmin,
@@ -1126,6 +1256,7 @@ apiRouter.post(
   "/inbox/conversations/:id/messages",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   requireActiveSubscription,
   requireAvailableUsage,
   asyncHandler(inboxController.sendMessage.bind(inboxController))
@@ -1134,36 +1265,42 @@ apiRouter.patch(
   "/inbox/conversations/:id/assign",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.assign.bind(inboxController))
 );
 apiRouter.patch(
   "/inbox/conversations/:id/status",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.changeStatus.bind(inboxController))
 );
 apiRouter.post(
   "/inbox/conversations/:id/read",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.markRead.bind(inboxController))
 );
 apiRouter.post(
   "/inbox/conversations/:id/notes",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.createNote.bind(inboxController))
 );
 apiRouter.post(
   "/inbox/conversations/:id/tags",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.addTag.bind(inboxController))
 );
 apiRouter.delete(
   "/inbox/conversations/:id/tags/:tagId",
   authenticate,
   tenantContext,
+  requirePermission("conversations.reply"),
   asyncHandler(inboxController.removeTag.bind(inboxController))
 );
 
@@ -1183,12 +1320,14 @@ apiRouter.post(
   "/customers",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.createCustomer.bind(crmController))
 );
 apiRouter.post(
   "/customers/import",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.importCustomers.bind(crmController))
 );
 apiRouter.get(
@@ -1201,30 +1340,35 @@ apiRouter.patch(
   "/customers/:id",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.updateCustomer.bind(crmController))
 );
 apiRouter.delete(
   "/customers/:id",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.deleteCustomer.bind(crmController))
 );
 apiRouter.post(
   "/customers/:id/notes",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.customerNote.bind(crmController))
 );
 apiRouter.post(
   "/customers/:id/tags",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.addCustomerTag.bind(crmController))
 );
 apiRouter.delete(
   "/customers/:id/tags",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.removeCustomerTag.bind(crmController))
 );
 
@@ -1244,30 +1388,35 @@ apiRouter.post(
   "/leads",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.createLead.bind(crmController))
 );
 apiRouter.patch(
   "/leads/:id",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.updateLead.bind(crmController))
 );
 apiRouter.delete(
   "/leads/:id",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.deleteLead.bind(crmController))
 );
 apiRouter.patch(
   "/leads/:id/stage",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.moveLeadStage.bind(crmController))
 );
 apiRouter.patch(
   "/leads/:id/outcome",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.outcome.bind(crmController))
 );
 apiRouter.get(
@@ -1280,6 +1429,7 @@ apiRouter.post(
   "/lead-stages",
   authenticate,
   tenantContext,
+  requirePermission("crm.manage"),
   asyncHandler(crmController.createLeadStage.bind(crmController))
 );
 

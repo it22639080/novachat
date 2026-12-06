@@ -1,6 +1,8 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
+import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   Bot,
@@ -13,7 +15,7 @@ import {
   Send,
   ShieldCheck
 } from "lucide-react";
-import { Badge, Button, Skeleton } from "@novachat/ui";
+import { Button, Skeleton } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ApiClientError, apiClient } from "@/lib/api-client";
 
@@ -23,6 +25,7 @@ type AiSettings = {
   modelName: string;
   temperature: number;
   businessName: string | null;
+  businessCategory: "GENERAL" | "RETAIL" | "SALON" | "SERVICES" | "IT_SERVICES";
   businessDescription: string | null;
   tone: "friendly" | "professional" | "concise" | "warm" | "playful";
   supportedLanguages: string[];
@@ -33,30 +36,13 @@ type AiSettings = {
   handoverKeywords: string[];
 };
 
-type AiLog = {
-  id: string;
-  provider: string;
-  modelName: string;
-  promptTokens: number;
-  outputTokens: number;
-  status: "SUCCESS" | "FAILED" | "BLOCKED";
-  latencyMs: number | null;
-  error: string | null;
-  conversation: { id: string; subject: string | null } | null;
-  createdAt: string;
-};
-
-type PaginatedResult<T> = {
-  items: T[];
-  pagination: { page: number; pageSize: number; total: number; totalPages: number };
-};
-
 const defaultSettings: AiSettings = {
   isEnabled: false,
   provider: "OPENAI",
   modelName: "gpt-4o-mini",
   temperature: 0.2,
   businessName: "",
+  businessCategory: "GENERAL",
   businessDescription: "",
   tone: "friendly",
   supportedLanguages: ["English"],
@@ -127,39 +113,20 @@ function errorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(value));
-}
-
-function statusVariant(status: AiLog["status"]) {
-  if (status === "SUCCESS") {
-    return "success";
-  }
-
-  if (status === "FAILED") {
-    return "warning";
-  }
-
-  return "neutral";
-}
-
 export default function AiAssistantPage() {
-  const { activeTenant } = useAuth();
+  const { activeTenant, user, hasPermission } = useAuth();
+  const canManageAi = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("ai.manage")));
   const currentTenantId = activeTenant?.id;
   const [settings, setSettings] = React.useState<AiSettings>(defaultSettings);
-  const [logs, setLogs] = React.useState<AiLog[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [message, setMessage] = React.useState("Hi, do you have delivery available today?");
   const [reply, setReply] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [subscriptionRequired, setSubscriptionRequired] = React.useState(false);
 
   const load = React.useCallback(async () => {
+    setSubscriptionRequired(false);
     if (!currentTenantId) {
       setNotice("Tenant/business not selected. Please select or create a business first.");
       setLoading(false);
@@ -168,14 +135,10 @@ export default function AiAssistantPage() {
 
     setLoading(true);
     try {
-      const [settingsResult, logsResult] = await Promise.all([
-        apiClient.get<AiSettings>("/ai/settings", { tenantId: currentTenantId }),
-        apiClient.get<PaginatedResult<AiLog>>("/ai/logs?page=1&pageSize=20", {
-          tenantId: currentTenantId
-        })
-      ]);
+      const settingsResult = await apiClient.get<AiSettings>("/ai/settings", {
+        tenantId: currentTenantId
+      });
       setSettings(settingsResult);
-      setLogs(logsResult.items);
       setNotice(null);
     } catch (error) {
       setNotice(errorMessage(error, "Could not load AI Assistant."));
@@ -189,6 +152,8 @@ export default function AiAssistantPage() {
   }, [load]);
 
   async function saveSettings() {
+    if (!canManageAi) return;
+    setSubscriptionRequired(false);
     if (!currentTenantId) {
       setNotice("Tenant/business not selected. Please select or create a business first.");
       return;
@@ -211,6 +176,8 @@ export default function AiAssistantPage() {
   }
 
   async function testReply() {
+    if (!canManageAi) return;
+    setSubscriptionRequired(false);
     if (!currentTenantId) {
       setNotice("Tenant/business not selected. Please select or create a business first.");
       return;
@@ -229,9 +196,10 @@ export default function AiAssistantPage() {
       );
       console.info("AI test reply response:", result);
       setReply(`${result.reply}\n\nConfidence placeholder: ${Math.round(result.confidence * 100)}%`);
-      await load();
+      setNotice(null);
     } catch (error) {
       setNotice(errorMessage(error, "Could not generate a test reply."));
+      setSubscriptionRequired(error instanceof ApiClientError && error.code === "SUBSCRIPTION_INACTIVE");
     }
   }
 
@@ -241,11 +209,11 @@ export default function AiAssistantPage() {
         <div>
           <div className="inline-flex items-center gap-2 rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             <Brain className="h-3.5 w-3.5" />
-            Tenant AI Assistant
+            Business intelligence
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">AI Assistant</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">AI Assistant</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
-            Configure the business profile, handover behavior, test replies, and inspect AI logs.
+            Give your assistant a voice, your business knowledge, and a clear sense of when to ask for help.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -253,23 +221,29 @@ export default function AiAssistantPage() {
             <RefreshCw className="h-4 w-4" />
             Refresh
           </Button>
-          <Button type="button" onClick={() => void saveSettings()} disabled={saving}>
+          <Button type="button" onClick={() => void saveSettings()} disabled={saving || !canManageAi}>
             <Save className="h-4 w-4" />
             Save settings
           </Button>
         </div>
       </div>
 
-      {notice ? <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">{notice}</div> : null}
+      {!canManageAi ? <p className="text-sm text-muted-foreground">Read-only access. AI management permission is required to edit settings or generate test replies.</p> : null}
+      {notice ? (
+        <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground" role="status">
+          {notice}
+          {subscriptionRequired ? <Link href="/billing" className="ml-2 font-medium text-foreground underline">Go to Billing</Link> : null}
+        </div>
+      ) : null}
 
       {loading ? (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
           <Skeleton className="h-[720px] rounded-lg" />
           <Skeleton className="h-[720px] rounded-lg" />
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_420px]">
-          <section className="rounded-lg border bg-card p-5 shadow-sm">
+        <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+          <fieldset disabled={!canManageAi} className="rounded-lg border bg-card p-5 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Power className="h-4 w-4 text-muted-foreground" />
@@ -288,6 +262,11 @@ export default function AiAssistantPage() {
             </div>
 
             <div className="mt-5 grid gap-4 md:grid-cols-2">
+              <Field label="Business instructions (also used by AI Agents)">
+                <select value={settings.businessCategory ?? "GENERAL"} onChange={event => setSettings(current => ({ ...current, businessCategory: event.target.value as AiSettings["businessCategory"] }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
+                  <option value="GENERAL">General business</option><option value="RETAIL">Shop / retail</option><option value="SALON">Salon / beauty</option><option value="SERVICES">Service business</option><option value="IT_SERVICES">IT / software services</option>
+                </select>
+              </Field>
               <Field label="Business name">
                 <input
                   value={settings.businessName ?? ""}
@@ -399,7 +378,7 @@ export default function AiAssistantPage() {
                 className="min-h-20 w-full resize-none rounded-md border bg-background p-3 text-sm"
               />
             </Field>
-          </section>
+          </fieldset>
 
           <aside className="space-y-4">
             <section className="rounded-lg border bg-card p-5 shadow-sm">
@@ -409,10 +388,11 @@ export default function AiAssistantPage() {
               </div>
               <textarea
                 value={message}
+                disabled={!canManageAi}
                 onChange={(event) => setMessage(event.target.value)}
                 className="mt-4 min-h-28 w-full resize-none rounded-md border bg-background p-3 text-sm"
               />
-              <Button type="button" className="mt-3 w-full" onClick={() => void testReply()}>
+              <Button type="button" className="mt-3 w-full" onClick={() => void testReply()} disabled={!canManageAi}>
                 <Send className="h-4 w-4" />
                 Generate test reply
               </Button>
@@ -447,51 +427,6 @@ export default function AiAssistantPage() {
         </div>
       )}
 
-      <section className="rounded-lg border bg-card shadow-sm">
-        <div className="flex items-center justify-between border-b p-4">
-          <h2 className="text-sm font-semibold">AI logs</h2>
-          <Badge>{logs.length} recent</Badge>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left text-sm">
-            <thead className="border-b text-xs uppercase text-muted-foreground">
-              <tr>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Provider</th>
-                <th className="px-4 py-3 font-medium">Model</th>
-                <th className="px-4 py-3 font-medium">Tokens</th>
-                <th className="px-4 py-3 font-medium">Latency</th>
-                <th className="px-4 py-3 font-medium">Time</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.length ? (
-                logs.map((log) => (
-                  <tr key={log.id} className="border-b">
-                    <td className="px-4 py-3">
-                      <Badge variant={statusVariant(log.status)}>{log.status}</Badge>
-                      {log.error ? <p className="mt-1 text-xs text-muted-foreground">{log.error}</p> : null}
-                    </td>
-                    <td className="px-4 py-3">{log.provider}</td>
-                    <td className="px-4 py-3">{log.modelName}</td>
-                    <td className="px-4 py-3">
-                      {log.promptTokens} in / {log.outputTokens} out
-                    </td>
-                    <td className="px-4 py-3">{log.latencyMs ?? 0}ms</td>
-                    <td className="px-4 py-3 text-muted-foreground">{formatDate(log.createdAt)}</td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                    No AI logs yet. Generate a test reply or enable AI for incoming messages.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   );
 }

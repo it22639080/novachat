@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { fetchPublicAttachment } from "../http/public-attachment.js";
+import type { OutboundMedia } from "../../application/whatsapp/whatsapp-provider.js";
 import { Prisma, prisma } from "@novachat/database";
 import makeWASocket, {
   Browsers,
@@ -14,11 +16,12 @@ import { env } from "../../config/env.js";
 import { AiAssistantEngineService } from "../../application/services/ai-assistant-engine-service.js";
 import { MessageProcessingService } from "../../application/services/message-processing-service.js";
 import { UsageService } from "../../application/services/usage-service.js";
-import { badRequest, notFound, serviceUnavailable } from "../../shared/errors/app-error.js";
+import { AppError, badRequest, notFound, serviceUnavailable } from "../../shared/errors/app-error.js";
 import { logger } from "../logger/logger.js";
 import { publishTenantEvent, publishTenantUserEvent } from "../realtime/realtime.js";
 import { redisConnection } from "../redis/redis.js";
 import { WhatsAppWebAuthStore } from "./whatsapp-web-auth-store.js";
+import { closeWhatsAppWebLeaseClient, getWhatsAppWebLeaseClient } from "./whatsapp-web-lease-client.js";
 
 type ManagedSession = {
   tenantId: string;
@@ -26,10 +29,16 @@ type ManagedSession = {
   ownerUserId: string | undefined;
   socket: WASocket;
   authStore: WhatsAppWebAuthStore;
+  leaseToken: string;
+  reconnectAttempts: number;
   heartbeat?: NodeJS.Timeout;
-  reconnectTimer?: NodeJS.Timeout;
+  heartbeatPending: boolean;
+  phase: "connecting" | "qr" | "open";
+  phaseStartedAt: number;
   shuttingDown: boolean;
 };
+
+type ConnectInput = { tenantId: string; connectionId: string; userId?: string; automatic?: boolean; reconnectAttempts?: number };
 
 type IncomingWebMessage = {
   externalMessageId: string;
@@ -112,7 +121,8 @@ function getMessageIgnoreReason(message: WAMessage) {
 
 function statusFromDisconnectCode(code: number | undefined) {
   if (code === DisconnectReason.loggedOut) return "SESSION_EXPIRED";
-  if (code === DisconnectReason.badSession || code === DisconnectReason.forbidden) return "AUTH_FAILURE";
+  if (code === DisconnectReason.badSession || code === DisconnectReason.forbidden || code === DisconnectReason.multideviceMismatch) return "AUTH_FAILURE";
+  if (code === DisconnectReason.connectionReplaced) return "ERROR";
   return "RECONNECTING";
 }
 
@@ -122,6 +132,13 @@ function safeErrorMessage(error: unknown) {
 
 export class WhatsAppWebSessionManager {
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly authStores = new Map<string, WhatsAppWebAuthStore>();
+  private readonly operations = new Map<string, Promise<void>>();
+  private readonly reconnectTimers = new Map<string, NodeJS.Timeout>();
+  private restoreRetryTimer: NodeJS.Timeout | undefined;
+  private shuttingDown = false;
+  private versionCache: { version: [number, number, number]; expiresAt: number } | undefined;
+  private versionRequest: Promise<[number, number, number]> | undefined;
 
   async getOrCreateTenantSession(tenantId: string) {
     const existing = await prisma.whatsAppWebSession.findFirst({
@@ -140,11 +157,24 @@ export class WhatsAppWebSessionManager {
     });
   }
 
-  async connect(input: { tenantId: string; connectionId: string; userId?: string }) {
+  async connect(input: ConnectInput) {
+    return this.exclusive(input.connectionId, () => this.connectSession(input));
+  }
+
+  private async connectSession(input: ConnectInput) {
     this.assertEnabled();
+    if (this.shuttingDown) return;
+
+    const persisted = await prisma.whatsAppWebSession.findFirst({
+      where: { id: input.connectionId, tenantId: input.tenantId, deletedAt: null }
+    });
+    if (!persisted) throw notFound("WhatsApp Web session not found");
+    if (input.automatic && (persisted.explicitDisconnect || ["SESSION_EXPIRED", "AUTH_FAILURE"].includes(persisted.status))) {
+      this.cancelReconnect(input.connectionId);
+      return;
+    }
 
     if (this.sessions.has(input.connectionId)) {
-      await this.updateStatus(input.tenantId, input.connectionId, "CONNECTING", null);
       return;
     }
 
@@ -155,70 +185,90 @@ export class WhatsAppWebSessionManager {
       );
     }
 
-    const lockAcquired = await redisConnection.set(lockKey(input.connectionId), instanceId, "EX", 90, "NX");
+    const leaseToken = `${instanceId}:${randomUUID()}`;
+    const leaseClient = await getWhatsAppWebLeaseClient();
+    const lockAcquired = await leaseClient.set(lockKey(input.connectionId), leaseToken, "EX", 90, "NX");
     if (lockAcquired !== "OK") {
       throw serviceUnavailable("WHATSAPP_WEB_SESSION_LOCKED", "This WhatsApp Web session is already running.");
     }
 
-    await prisma.whatsAppWebSession.updateMany({
-      where: { id: input.connectionId, tenantId: input.tenantId, deletedAt: null },
-      data: {
-        status: "INITIALIZING",
-        explicitDisconnect: false,
-        connectedInstanceId: instanceId,
-        failureReason: null
-      }
-    });
-
-    const authStore = await WhatsAppWebAuthStore.create(input.tenantId, input.connectionId);
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({
-      version: [2, 3000, 1023223821] as [number, number, number]
-    }));
-
-    const socket = makeWASocket({
-      auth: authStore.authenticationState,
-      browser: Browsers.appropriate("NovaChat AI"),
-      printQRInTerminal: false,
-      syncFullHistory: false,
-      markOnlineOnConnect: false,
-      version,
-      logger: logger.child({ provider: "whatsapp-web-experimental" }) as never
-    });
-
-    const managed: ManagedSession = {
-      tenantId: input.tenantId,
-      connectionId: input.connectionId,
-      ownerUserId: input.userId,
-      socket,
-      authStore,
-      shuttingDown: false
-    };
-
-    this.sessions.set(input.connectionId, managed);
-    this.startHeartbeat(managed);
-
-    socket.ev.on("creds.update", (update) => {
-      void authStore.updateCredentials(update).catch((error) => {
-        logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "Failed to persist WhatsApp Web credentials");
+    this.cancelReconnect(input.connectionId);
+    try {
+      await prisma.whatsAppWebSession.updateMany({
+        where: { id: input.connectionId, tenantId: input.tenantId, deletedAt: null },
+        data: {
+          status: "INITIALIZING",
+          explicitDisconnect: false,
+          connectedInstanceId: instanceId,
+          failureReason: null
+        }
       });
-    });
 
-    socket.ev.on("connection.update", (update) => {
-      void this.handleConnectionUpdate(managed, update).catch((error) => {
-        logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "WhatsApp Web connection update failed");
-      });
-    });
+      const authStore = this.authStores.get(input.connectionId) ?? await WhatsAppWebAuthStore.create(input.tenantId, input.connectionId, instanceId);
+      this.authStores.set(input.connectionId, authStore);
+      await authStore.flush();
+      const version = await this.getSocketVersion();
 
-    socket.ev.on("messages.upsert", (event) => {
-      void Promise.all(event.messages.map((message) => this.handleIncomingMessage(managed, message))).catch((error) => {
-        logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "WhatsApp Web incoming message failed");
+      const socket = makeWASocket({
+        auth: authStore.authenticationState,
+        browser: Browsers.appropriate("NovaChat AI"),
+        printQRInTerminal: false,
+        syncFullHistory: false,
+        markOnlineOnConnect: false,
+        keepAliveIntervalMs: 30_000,
+        connectTimeoutMs: 20_000,
+        version,
+        logger: logger.child({ provider: "whatsapp-web-experimental" }) as never
       });
-    });
+
+      const managed: ManagedSession = {
+        tenantId: input.tenantId,
+        connectionId: input.connectionId,
+        ownerUserId: input.userId,
+        socket,
+        authStore,
+        leaseToken,
+        reconnectAttempts: input.automatic ? Math.max(input.reconnectAttempts ?? 0, persisted.reconnectAttempts) : 0,
+        heartbeatPending: false,
+        phase: "connecting",
+        phaseStartedAt: Date.now(),
+        shuttingDown: false
+      };
+
+      this.sessions.set(input.connectionId, managed);
+      this.startHeartbeat(managed);
+
+      socket.ev.on("creds.update", (update) => {
+        void authStore.updateCredentials(update).catch((error) => {
+          logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "Failed to persist WhatsApp Web credentials");
+        });
+      });
+
+      socket.ev.on("connection.update", (update) => {
+        void this.exclusive(input.connectionId, () => this.handleConnectionUpdate(managed, update)).catch((error) => {
+          logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "WhatsApp Web connection update failed");
+        });
+      });
+
+      socket.ev.on("messages.upsert", (event) => {
+        if (managed.shuttingDown || this.sessions.get(input.connectionId) !== managed) return;
+        void Promise.all(event.messages.map((message) => this.handleIncomingMessage(managed, message))).catch((error) => {
+          logger.error({ err: error, tenantId: input.tenantId, connectionId: input.connectionId }, "WhatsApp Web incoming message failed");
+        });
+      });
+    } catch (error) {
+      await this.releaseLease(input.connectionId, leaseToken).catch(() => undefined);
+      await this.updateStatus(input.tenantId, input.connectionId, "RECONNECTING", safeErrorMessage(error)).catch(() => undefined);
+      this.scheduleReconnect(input, (input.reconnectAttempts ?? persisted.reconnectAttempts) + 1);
+      throw error;
+    }
   }
 
   async reconnect(input: { tenantId: string; connectionId: string; userId?: string }) {
-    await this.disconnect({ tenantId: input.tenantId, connectionId: input.connectionId, preserveExplicitDisconnect: true });
-    await this.connect(input);
+    await this.exclusive(input.connectionId, async () => {
+      await this.disconnectSession({ ...input, preserveExplicitDisconnect: true });
+      await this.connectSession(input);
+    });
   }
 
   async disconnect(input: {
@@ -227,26 +277,45 @@ export class WhatsAppWebSessionManager {
     deleteSession?: boolean;
     preserveExplicitDisconnect?: boolean;
   }) {
+    return this.exclusive(input.connectionId, () => this.disconnectSession(input));
+  }
+
+  private async disconnectSession(input: {
+    tenantId: string;
+    connectionId: string;
+    deleteSession?: boolean;
+    preserveExplicitDisconnect?: boolean;
+  }) {
     const managed = this.sessions.get(input.connectionId);
+    if (managed && managed.tenantId !== input.tenantId) throw notFound("WhatsApp Web session not found");
+    this.cancelReconnect(input.connectionId);
     if (managed) {
-      managed.shuttingDown = true;
-      if (managed.heartbeat) clearInterval(managed.heartbeat);
-      if (managed.reconnectTimer) clearTimeout(managed.reconnectTimer);
-      managed.socket.ev.removeAllListeners("connection.update");
-      managed.socket.ev.removeAllListeners("messages.upsert");
-      managed.socket.ev.removeAllListeners("creds.update");
-
-      if (input.deleteSession) {
-        await managed.socket.logout().catch(() => undefined);
-        await managed.authStore.delete();
-      } else {
-        managed.socket.end(undefined);
+      this.detachSocket(managed);
+      try {
+        if (input.deleteSession) {
+          await managed.socket.logout().catch(() => undefined);
+          await managed.authStore.delete();
+        } else {
+          managed.socket.end(undefined);
+          await managed.authStore.flush().then(() => {
+            this.authStores.delete(input.connectionId);
+          }).catch((error) => {
+            logger.error({ err: error, connectionId: input.connectionId }, "WhatsApp Web session flush failed");
+          });
+        }
+      } finally {
+        this.sessions.delete(input.connectionId);
+        if (input.deleteSession) this.authStores.delete(input.connectionId);
+        await this.releaseLease(input.connectionId, managed.leaseToken).catch((error) => {
+          logger.warn({ err: error, connectionId: input.connectionId }, "WhatsApp Web lease release failed");
+        });
       }
-
-      this.sessions.delete(input.connectionId);
+    }
+    if (input.deleteSession && !managed) {
+      await this.authStores.get(input.connectionId)?.delete();
+      this.authStores.delete(input.connectionId);
     }
 
-    await redisConnection.del(lockKey(input.connectionId));
     const updateData: Prisma.WhatsAppWebSessionUncheckedUpdateManyInput = {
       status: input.deleteSession ? "SESSION_EXPIRED" : "DISCONNECTED",
       connectedInstanceId: null,
@@ -260,12 +329,13 @@ export class WhatsAppWebSessionManager {
       updateData.whatsappAccountId = null;
     }
 
-    await prisma.whatsAppWebSession.updateMany({
-      where: { id: input.connectionId, tenantId: input.tenantId, deletedAt: null },
+    const changed = await prisma.whatsAppWebSession.updateMany({
+      where: { id: input.connectionId, tenantId: input.tenantId, deletedAt: null,
+        ...(managed && input.preserveExplicitDisconnect ? { connectedInstanceId: instanceId } : {}) },
       data: updateData
     });
 
-    publishTenantEvent(input.tenantId, "whatsapp.web.disconnected", {
+    if (changed.count) publishTenantEvent(input.tenantId, "whatsapp.web.disconnected", {
       connectionId: input.connectionId,
       status: input.deleteSession ? "SESSION_EXPIRED" : "DISCONNECTED"
     });
@@ -287,13 +357,14 @@ export class WhatsAppWebSessionManager {
     recipient: string;
     text: string;
     internalMessageId: string;
+    media?: OutboundMedia;
   }) {
     this.assertEnabled();
     await this.assertSendRateLimit(input.tenantId, input.connectionId);
     let managed = this.sessions.get(input.connectionId);
 
     if (!managed) {
-      await this.connect({ tenantId: input.tenantId, connectionId: input.connectionId });
+      await this.connect({ tenantId: input.tenantId, connectionId: input.connectionId, automatic: true });
       managed = this.sessions.get(input.connectionId);
     }
 
@@ -319,7 +390,11 @@ export class WhatsAppWebSessionManager {
       "WhatsApp Web outbound send started"
     );
 
-    const response = await managed.socket.sendMessage(jid, { text: input.text });
+    const attachment = input.media ? await fetchPublicAttachment(input.media.url, input.media.type) : null;
+    const response = await managed.socket.sendMessage(jid, attachment ? (
+      input.media?.type === "image" ? { image: attachment.data, caption: input.text, mimetype: attachment.mimeType } :
+        { document: attachment.data, caption: input.text, mimetype: attachment.mimeType, fileName: "document.pdf" }
+    ) : { text: input.text });
 
     logger.info(
       {
@@ -342,7 +417,7 @@ export class WhatsAppWebSessionManager {
   }
 
   async restoreEligibleSessions() {
-    if (!env.ENABLE_EXPERIMENTAL_WHATSAPP_WEB) {
+    if (!env.ENABLE_EXPERIMENTAL_WHATSAPP_WEB || this.shuttingDown) {
       return;
     }
 
@@ -354,7 +429,7 @@ export class WhatsAppWebSessionManager {
           deletedAt: null,
           encryptedSessionState: { not: null },
           explicitDisconnect: false,
-          status: { in: ["CONNECTED", "RECONNECTING", "ERROR", "DISCONNECTED"] }
+          status: { in: ["INITIALIZING", "CONNECTING", "CONNECTED", "RECONNECTING", "ERROR", "DISCONNECTED"] }
         },
         take: env.WHATSAPP_WEB_MAX_SESSIONS_PER_INSTANCE
       });
@@ -367,17 +442,45 @@ export class WhatsAppWebSessionManager {
         return;
       }
 
-      throw error;
+      logger.error({ err: error }, "WhatsApp Web session restoration failed; will retry");
+      this.scheduleRestoration();
+      return;
     }
 
     for (const session of sessions) {
-      await this.connect({ tenantId: session.tenantId, connectionId: session.id }).catch((error) => {
+      if (this.shuttingDown) break;
+      if (this.sessions.has(session.id) || this.reconnectTimers.has(session.id)) continue;
+      await this.connect({ tenantId: session.tenantId, connectionId: session.id, automatic: true }).catch((error) => {
+        if (error instanceof AppError && error.code === "WHATSAPP_WEB_SESSION_LOCKED") {
+          return;
+        }
         logger.error({ err: error, tenantId: session.tenantId, connectionId: session.id }, "Failed to restore WhatsApp Web session");
       });
+    }
+
+    this.scheduleRestoration();
+  }
+
+  private scheduleRestoration() {
+    if (!this.shuttingDown && !this.restoreRetryTimer) {
+      this.restoreRetryTimer = setTimeout(() => {
+        this.restoreRetryTimer = undefined;
+        void this.restoreEligibleSessions().catch((error) => {
+          logger.error({ err: error }, "WhatsApp Web restoration retry failed");
+        });
+      }, 30_000);
+      this.restoreRetryTimer.unref();
     }
   }
 
   async shutdown() {
+    this.shuttingDown = true;
+    for (const connectionId of this.reconnectTimers.keys()) this.cancelReconnect(connectionId);
+    if (this.restoreRetryTimer) {
+      clearTimeout(this.restoreRetryTimer);
+      this.restoreRetryTimer = undefined;
+    }
+    await Promise.all(this.operations.values());
     await Promise.all(
       Array.from(this.sessions.values()).map((session) =>
         this.disconnect({
@@ -389,10 +492,19 @@ export class WhatsAppWebSessionManager {
         })
       )
     );
+    await Promise.all(Array.from(this.authStores.entries()).map(async ([connectionId, store]) => {
+      await store.flush().catch((error) => {
+        logger.error({ err: error, connectionId }, "WhatsApp Web pending credentials could not be saved during shutdown");
+      });
+    }));
+    closeWhatsAppWebLeaseClient();
   }
 
   private async handleConnectionUpdate(managed: ManagedSession, update: Partial<ConnectionState>) {
+    if (managed.shuttingDown || this.shuttingDown || this.sessions.get(managed.connectionId) !== managed) return;
     if (update.qr) {
+      managed.phase = "qr";
+      managed.phaseStartedAt = Date.now();
       await this.updateStatus(managed.tenantId, managed.connectionId, "QR_REQUIRED", null);
       if (managed.ownerUserId) {
         publishTenantUserEvent(managed.tenantId, managed.ownerUserId, "whatsapp.web.qr", {
@@ -405,18 +517,23 @@ export class WhatsAppWebSessionManager {
     }
 
     if (update.connection === "connecting") {
+      if (managed.phase !== "connecting") managed.phaseStartedAt = Date.now();
+      managed.phase = "connecting";
       await this.updateStatus(managed.tenantId, managed.connectionId, "CONNECTING", null);
       return;
     }
 
     if (update.connection === "open") {
+      managed.phase = "open";
+      managed.phaseStartedAt = Date.now();
+      managed.reconnectAttempts = 0;
       const normalizedJid = jidNormalizedUser(managed.socket.user?.id);
       const displayNumber = normalizePhone(normalizedJid);
       const displayName = managed.socket.user?.name ?? "WhatsApp Web";
       const account = await this.upsertLinkedAccount(managed.tenantId, managed.connectionId, displayNumber, displayName);
 
-      await prisma.whatsAppWebSession.update({
-        where: { id: managed.connectionId },
+      const connected = await prisma.whatsAppWebSession.updateMany({
+        where: { id: managed.connectionId, tenantId: managed.tenantId, deletedAt: null, connectedInstanceId: instanceId, explicitDisconnect: false },
         data: {
           status: "CONNECTED",
           displayNumber,
@@ -430,6 +547,12 @@ export class WhatsAppWebSessionManager {
         }
       });
 
+      if (!connected.count) {
+        this.authStores.delete(managed.connectionId);
+        await this.disconnectSession({ tenantId: managed.tenantId, connectionId: managed.connectionId, preserveExplicitDisconnect: true });
+        return;
+      }
+
       publishTenantEvent(managed.tenantId, "whatsapp.web.connected", {
         connectionId: managed.connectionId,
         status: "CONNECTED",
@@ -440,39 +563,106 @@ export class WhatsAppWebSessionManager {
     }
 
     if (update.connection === "close") {
+      this.detachSocket(managed);
       const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       const status = statusFromDisconnectCode(code);
       const errorMessage = safeErrorMessage(update.lastDisconnect?.error);
 
-      await this.updateStatus(managed.tenantId, managed.connectionId, status, errorMessage);
-      this.sessions.delete(managed.connectionId);
-      await redisConnection.del(lockKey(managed.connectionId));
-
-      if (managed.shuttingDown || status === "SESSION_EXPIRED" || status === "AUTH_FAILURE") {
-        return;
-      }
-
-      const persisted = await prisma.whatsAppWebSession.findFirst({
-        where: { id: managed.connectionId, tenantId: managed.tenantId, deletedAt: null }
-      });
-
-      if (!persisted || persisted.explicitDisconnect || persisted.reconnectAttempts >= env.WHATSAPP_WEB_MAX_RECONNECT_ATTEMPTS) {
-        return;
-      }
-
-      await prisma.whatsAppWebSession.update({
-        where: { id: managed.connectionId },
-        data: { reconnectAttempts: { increment: 1 } }
-      });
-
-      managed.reconnectTimer = setTimeout(() => {
-        void this.connect({
-          tenantId: managed.tenantId,
-          connectionId: managed.connectionId,
-          ...(managed.ownerUserId ? { userId: managed.ownerUserId } : {})
+      const terminal = status === "SESSION_EXPIRED" || status === "AUTH_FAILURE" || code === DisconnectReason.connectionReplaced;
+      try {
+        if (status === "SESSION_EXPIRED") {
+          await managed.authStore.delete();
+          this.authStores.delete(managed.connectionId);
+        } else {
+          await managed.authStore.flush().then(() => {
+            this.authStores.delete(managed.connectionId);
+          }).catch((error) => {
+            logger.error({ err: error, connectionId: managed.connectionId }, "WhatsApp Web credentials will be flushed before reconnecting");
+          });
+        }
+        const changed = await prisma.whatsAppWebSession.updateMany({
+          where: { id: managed.connectionId, tenantId: managed.tenantId, deletedAt: null, connectedInstanceId: instanceId },
+          data: {
+            status,
+            failureReason: errorMessage,
+            connectedInstanceId: null,
+            lastDisconnectedAt: new Date(),
+            ...(terminal ? { explicitDisconnect: true } : { reconnectAttempts: Math.min(managed.reconnectAttempts + 1, 1_000_000) })
+          }
         });
-      }, 3000);
+        if (changed.count) this.publishStatus(managed.tenantId, managed.connectionId, status, errorMessage);
+      } finally {
+        this.sessions.delete(managed.connectionId);
+        await this.releaseLease(managed.connectionId, managed.leaseToken).catch((error) => {
+          logger.warn({ err: error, connectionId: managed.connectionId }, "WhatsApp Web lease release failed");
+        });
+        if (!terminal) {
+          this.scheduleReconnect({ tenantId: managed.tenantId, connectionId: managed.connectionId,
+            ...(managed.ownerUserId ? { userId: managed.ownerUserId } : {}) }, managed.reconnectAttempts + 1);
+        }
+      }
     }
+  }
+
+  private exclusive(connectionId: string, action: () => Promise<void>) {
+    const result = (this.operations.get(connectionId) ?? Promise.resolve()).then(action);
+    const settled = result.then(() => undefined, () => undefined);
+    this.operations.set(connectionId, settled);
+    void settled.then(() => {
+      if (this.operations.get(connectionId) === settled) this.operations.delete(connectionId);
+    });
+    return result;
+  }
+
+  private cancelReconnect(connectionId: string) {
+    const timer = this.reconnectTimers.get(connectionId);
+    if (timer) clearTimeout(timer);
+    this.reconnectTimers.delete(connectionId);
+  }
+
+  private scheduleReconnect(input: ConnectInput, attempts: number) {
+    if (this.shuttingDown || this.reconnectTimers.has(input.connectionId)) return;
+    // After the quick retries, keep trying at a low rate through long outages.
+    const delay = attempts > env.WHATSAPP_WEB_MAX_RECONNECT_ATTEMPTS
+      ? 300_000 : Math.min(3_000 * 2 ** Math.min(Math.max(attempts - 1, 0), 5), 60_000);
+    const timer = setTimeout(() => {
+      this.reconnectTimers.delete(input.connectionId);
+      void this.connect({ ...input, automatic: true, reconnectAttempts: attempts }).catch((error) => {
+        logger.warn({ err: error, connectionId: input.connectionId, attempts }, "WhatsApp Web reconnect failed; will retry");
+        if (!(error instanceof AppError && error.statusCode === 404)) this.scheduleReconnect(input, attempts + 1);
+      });
+    }, delay);
+    timer.unref();
+    this.reconnectTimers.set(input.connectionId, timer);
+  }
+
+  private detachSocket(managed: ManagedSession) {
+    managed.shuttingDown = true;
+    if (managed.heartbeat) clearInterval(managed.heartbeat);
+    managed.socket.ev.removeAllListeners("connection.update");
+    managed.socket.ev.removeAllListeners("messages.upsert");
+    managed.socket.ev.removeAllListeners("creds.update");
+  }
+
+  private async releaseLease(connectionId: string, leaseToken: string) {
+    const client = await getWhatsAppWebLeaseClient();
+    await client.eval(
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+      1, lockKey(connectionId), leaseToken
+    );
+  }
+
+  private async getSocketVersion(): Promise<[number, number, number]> {
+    if (this.versionCache && this.versionCache.expiresAt > Date.now()) return this.versionCache.version;
+    if (!this.versionRequest) {
+      this.versionRequest = fetchLatestBaileysVersion({ timeout: 10_000 })
+        .catch(() => ({ version: [2, 3000, 1023223821] as [number, number, number], isLatest: false }))
+        .then(({ version, isLatest }) => {
+          this.versionCache = { version, expiresAt: Date.now() + (isLatest ? 6 * 60 * 60_000 : 60_000) };
+          return version;
+        }).finally(() => { this.versionRequest = undefined; });
+    }
+    return this.versionRequest;
   }
 
   private async handleIncomingMessage(managed: ManagedSession, message: WAMessage) {
@@ -560,6 +750,7 @@ export class WhatsAppWebSessionManager {
     await aiAssistantEngineService.handleIncomingMessage({
       tenantId: managed.tenantId,
       conversationId: processed.conversation.id,
+      incomingMessageId: processed.message.id,
       source: "whatsapp"
     });
 
@@ -631,12 +822,56 @@ export class WhatsAppWebSessionManager {
 
   private startHeartbeat(managed: ManagedSession) {
     managed.heartbeat = setInterval(() => {
-      void redisConnection.expire(lockKey(managed.connectionId), 90);
-      void prisma.whatsAppWebSession.updateMany({
-        where: { id: managed.connectionId, tenantId: managed.tenantId, deletedAt: null },
-        data: { lastHeartbeatAt: new Date(), connectedInstanceId: instanceId }
-      });
+      if (managed.heartbeatPending || managed.shuttingDown || this.shuttingDown) return;
+      managed.heartbeatPending = true;
+      void this.exclusive(managed.connectionId, async () => {
+        if (managed.shuttingDown || this.sessions.get(managed.connectionId) !== managed) return;
+        let renewed: unknown;
+        try {
+          const client = await getWhatsAppWebLeaseClient();
+          renewed = await client.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], 90) else return 0 end",
+          1, lockKey(managed.connectionId), managed.leaseToken
+          );
+        } catch (error) {
+          logger.warn({ err: error, connectionId: managed.connectionId }, "WhatsApp Web ownership could not be renewed");
+          renewed = 0;
+        }
+        if (!renewed) {
+          this.detachSocket(managed);
+          managed.socket.end(undefined);
+          this.sessions.delete(managed.connectionId);
+          this.authStores.delete(managed.connectionId);
+          this.scheduleReconnect({ tenantId: managed.tenantId, connectionId: managed.connectionId }, 1);
+          // Do not overwrite a newer owner's state after losing the lease.
+          const changed = await prisma.whatsAppWebSession.updateMany({
+            where: { id: managed.connectionId, tenantId: managed.tenantId, connectedInstanceId: instanceId, deletedAt: null, explicitDisconnect: false },
+            data: { status: "RECONNECTING", connectedInstanceId: null, lastDisconnectedAt: new Date() }
+          });
+          if (changed.count) publishTenantEvent(managed.tenantId, "whatsapp.web.status", { connectionId: managed.connectionId, status: "RECONNECTING" });
+          return;
+        }
+        const socketClosed = managed.socket.ws.isClosed || (managed.phase === "open" && !managed.socket.ws.isOpen);
+        const handshakeStalled = managed.phase === "connecting" && Date.now() - managed.phaseStartedAt >= 120_000;
+        if (socketClosed || handshakeStalled) {
+          const error = new Error(socketClosed ? "WhatsApp transport closed without a connection event" : "WhatsApp connection handshake timed out");
+          managed.socket.end(error);
+          await this.handleConnectionUpdate(managed, { connection: "close", lastDisconnect: { error, date: new Date() } });
+          return;
+        }
+        const updated = await prisma.whatsAppWebSession.updateMany({
+          where: { id: managed.connectionId, tenantId: managed.tenantId, deletedAt: null, explicitDisconnect: false, connectedInstanceId: instanceId },
+          data: { lastHeartbeatAt: new Date(), connectedInstanceId: instanceId }
+        });
+        if (!updated.count) {
+          this.authStores.delete(managed.connectionId);
+          await this.disconnectSession({ tenantId: managed.tenantId, connectionId: managed.connectionId, preserveExplicitDisconnect: true });
+        }
+      }).catch((error) => {
+        logger.warn({ err: error, connectionId: managed.connectionId }, "WhatsApp Web heartbeat failed");
+      }).finally(() => { managed.heartbeatPending = false; });
     }, 30_000);
+    managed.heartbeat.unref();
   }
 
   private async updateStatus(
@@ -645,8 +880,8 @@ export class WhatsAppWebSessionManager {
     status: "INITIALIZING" | "QR_REQUIRED" | "CONNECTING" | "CONNECTED" | "RECONNECTING" | "SESSION_EXPIRED" | "AUTH_FAILURE" | "ERROR",
     failureReason: string | null
   ) {
-    await prisma.whatsAppWebSession.updateMany({
-      where: { id: connectionId, tenantId, deletedAt: null },
+    const changed = await prisma.whatsAppWebSession.updateMany({
+      where: { id: connectionId, tenantId, deletedAt: null, connectedInstanceId: instanceId },
       data: {
         status,
         failureReason,
@@ -657,6 +892,10 @@ export class WhatsAppWebSessionManager {
       }
     });
 
+    if (changed.count) this.publishStatus(tenantId, connectionId, status, failureReason);
+  }
+
+  private publishStatus(tenantId: string, connectionId: string, status: string, failureReason: string | null) {
     publishTenantEvent(tenantId, "whatsapp.web.status", {
       connectionId,
       status,

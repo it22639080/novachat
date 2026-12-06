@@ -1,3 +1,4 @@
+import { billingPlanCodeSchema, billingCurrencySchema, planLimitsSchema } from "./billing.js";
 import { z } from "zod";
 import { paginationQuerySchema } from "./pagination.js";
 
@@ -46,10 +47,16 @@ export const adminSuspendAccountSchema = z.object({
   reason: z.string().trim().max(1000).optional()
 });
 
-export const adminChangePlanSchema = z.object({
+export const adminRenewSubscriptionSchema = z.object({
   planId: z.string().uuid(),
   billingCycle: z.enum(["MONTHLY", "YEARLY"]).default("MONTHLY"),
-  endAt: z.string().datetime().optional()
+  endAt: z.string().datetime(),
+  paymentReceived: z.literal(true),
+  bankReference: z.string().trim().max(200).optional()
+});
+
+export const adminChangePlanSchema = adminRenewSubscriptionSchema.extend({
+  tenantId: z.string().uuid()
 });
 
 export const adminUsageCreditsSchema = z.object({
@@ -59,19 +66,19 @@ export const adminUsageCreditsSchema = z.object({
 });
 
 export const adminPlanInputSchema = z.object({
-  code: z.string().trim().min(2).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
+  code: billingPlanCodeSchema.optional(),
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().max(1000).optional(),
-  monthlyPrice: z.coerce.number().min(0),
-  yearlyPrice: z.coerce.number().min(0).optional(),
-  currency: z.enum(["USD", "LKR", "EUR", "GBP", "INR"]).default("USD"),
-  aiReplyLimit: z.coerce.number().int().min(0),
-  aiInputTokenLimit: z.coerce.number().int().min(0).default(0),
-  aiOutputTokenLimit: z.coerce.number().int().min(0).default(0),
-  whatsappMessageLimit: z.coerce.number().int().min(0),
-  agentLimit: z.coerce.number().int().min(1).default(1),
-  whatsappAccountLimit: z.coerce.number().int().min(1).default(1),
-  knowledgeBaseStorageLimitBytes: z.coerce.number().int().min(0).default(0),
+  monthlyPrice: z.coerce.number().min(0).max(10_000_000),
+  yearlyPrice: z.coerce.number().min(0).max(120_000_000).optional(),
+  currency: billingCurrencySchema.default("USD"),
+  aiReplyLimit: planLimitsSchema.shape.aiMonthlyReplies,
+  aiInputTokenLimit: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  aiOutputTokenLimit: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  whatsappMessageLimit: planLimitsSchema.shape.monthlyConversations,
+  agentLimit: planLimitsSchema.shape.teamMembers.default(1),
+  whatsappAccountLimit: planLimitsSchema.shape.whatsappAccounts.default(1),
+  knowledgeBaseStorageLimitBytes: z.coerce.number().int().min(0).max(10_000_000 * 1024 * 1024).default(0),
   featuresJson: z.record(z.unknown()).default({}),
   isActive: z.boolean().default(true)
 });
@@ -102,6 +109,7 @@ export type AdminTenantStatusUpdateInput = z.infer<typeof adminTenantStatusUpdat
 export type AdminRejectAccountInput = z.infer<typeof adminRejectAccountSchema>;
 export type AdminSuspendAccountInput = z.infer<typeof adminSuspendAccountSchema>;
 export type AdminChangePlanInput = z.infer<typeof adminChangePlanSchema>;
+export type AdminRenewSubscriptionInput = z.infer<typeof adminRenewSubscriptionSchema>;
 export type AdminUsageCreditsInput = z.infer<typeof adminUsageCreditsSchema>;
 export type AdminPlanInput = z.infer<typeof adminPlanInputSchema>;
 export type AdminPlanUpdateInput = z.infer<typeof adminPlanUpdateSchema>;

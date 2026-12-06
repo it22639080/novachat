@@ -22,10 +22,16 @@ function serializeSession(
     return null;
   }
 
+  // Heartbeats run every 30 seconds. A saved CONNECTED record alone does not
+  // mean an API process still owns the socket after a crash or development restart.
+  const staleConnection = session.status === "CONNECTED" && (
+    !session.lastHeartbeatAt || Date.now() - session.lastHeartbeatAt.getTime() > 120_000
+  );
+
   return {
     id: session.id,
     providerType: session.providerType,
-    status: session.status,
+    status: staleConnection ? "DISCONNECTED" : session.status,
     displayNumber: session.displayNumber,
     displayName: session.displayName,
     explicitDisconnect: session.explicitDisconnect,
@@ -33,13 +39,15 @@ function serializeSession(
     lastDisconnectedAt: session.lastDisconnectedAt?.toISOString() ?? null,
     lastHeartbeatAt: session.lastHeartbeatAt?.toISOString() ?? null,
     reconnectAttempts: session.reconnectAttempts,
-    failureReason: session.failureReason,
+    failureReason: staleConnection
+      ? "WhatsApp connection heartbeat stopped. Saved sessions recover automatically when the API is running again."
+      : session.failureReason,
     account: session.whatsappAccount
       ? {
           id: session.whatsappAccount.id,
           displayName: session.whatsappAccount.displayName,
           displayPhoneNumber: session.whatsappAccount.displayPhoneNumber,
-          status: session.whatsappAccount.status,
+          status: staleConnection ? "DISCONNECTED" : session.whatsappAccount.status,
           onboardingMethod: session.whatsappAccount.onboardingMethod,
           lastWebhookAt: session.whatsappAccount.lastWebhookAt?.toISOString() ?? null
         }

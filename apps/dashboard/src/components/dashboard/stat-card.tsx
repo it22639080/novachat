@@ -23,18 +23,23 @@ export function StatCard({
   tone?: keyof typeof tones;
 }) {
   return (
-    <Card className="overflow-hidden">
+    <Card className="nova-stat overflow-hidden">
       <CardContent className="p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-sm text-muted-foreground">{title}</p>
-            <p className="mt-2 text-2xl font-semibold tracking-normal">{value}</p>
+            <p className="nova-stat-value mt-3 text-2xl font-semibold tracking-normal">{value}</p>
           </div>
-          <div className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ring-1", tones[tone])}>
+          <div
+            className={cn(
+              "nova-stat-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ring-1",
+              tones[tone]
+            )}
+          >
             <Icon className="h-4 w-4" aria-hidden="true" />
           </div>
         </div>
-        <p className="mt-3 truncate text-xs text-muted-foreground">{detail}</p>
+        <p className="nova-stat-detail mt-3 text-xs text-muted-foreground">{detail}</p>
       </CardContent>
     </Card>
   );

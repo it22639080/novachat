@@ -59,14 +59,25 @@ export const inboxConversationIdParamSchema = z.object({
   id: z.string().uuid()
 });
 
+export const inboxThreadQuerySchema = z.object({
+  before: optionalUuidSchema,
+  notesBefore: optionalUuidSchema,
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+
 export const inboxConversationTagParamSchema = inboxConversationIdParamSchema.extend({
   tagId: z.string().uuid()
 });
 
 export const inboxSendMessageSchema = z.object({
-  text: z.string().trim().min(1).max(4096),
+  text: z.string().trim().max(4096).default(""),
   type: inboxMessageTypeSchema.default("text"),
-  mediaUrl: z.string().trim().url().optional()
+  mediaUrl: z.string().trim().url().max(2048).refine(value => /^https:\/\//i.test(value), "Use a public HTTPS attachment URL.").optional()
+}).superRefine((value, context) => {
+  if (value.type === "text" && !value.text) context.addIssue({ code: "custom", path: ["text"], message: "Enter a message." });
+  if (value.type !== "text" && !value.mediaUrl) context.addIssue({ code: "custom", path: ["mediaUrl"], message: "Enter an attachment URL." });
+  if (value.type !== "text" && value.text.length > 1024) context.addIssue({ code: "custom", path: ["text"], message: "Attachment captions must be 1,024 characters or fewer." });
+  if (value.type === "text" && value.mediaUrl) context.addIssue({ code: "custom", path: ["mediaUrl"], message: "Choose image or document for an attachment." });
 });
 
 export const inboxAssignConversationSchema = z.object({
@@ -88,6 +99,7 @@ export const inboxTagSchema = z.object({
 });
 
 export type InboxConversationQuery = z.infer<typeof inboxConversationQuerySchema>;
+export type InboxThreadQuery = z.infer<typeof inboxThreadQuerySchema>;
 export type InboxSendMessageInput = z.infer<typeof inboxSendMessageSchema>;
 export type InboxAssignConversationInput = z.infer<typeof inboxAssignConversationSchema>;
 export type InboxChangeConversationStatusInput = z.infer<

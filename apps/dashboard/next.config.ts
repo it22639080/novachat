@@ -4,6 +4,9 @@ import path from "node:path";
 const nextConfig: NextConfig = {
   output: "standalone",
   transpilePackages: ["@novachat/ui", "@novachat/shared-types"],
+  async headers() {
+    return [{ source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] }];
+  },
   webpack(config, { webpack }) {
     const d3ConstantShim = path.resolve(process.cwd(), "src/lib/d3-constant-shim.js");
 

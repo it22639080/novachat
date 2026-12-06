@@ -1,3 +1,6 @@
+import { ConversationActionService } from "./conversation-action-service.js";
+import { z } from "zod";
+import { isValidTimeZone } from "@novachat/shared-types";
 import { Prisma, prisma } from "@novachat/database";
 import type {
   ChatbotFlowGraph,
@@ -7,11 +10,15 @@ import type {
   ChatbotsQuery,
   ChatbotUpdateInput
 } from "@novachat/shared-types";
-import { badRequest, notFound } from "../../shared/errors/app-error.js";
+import type { ChatbotRuntimeState } from "@novachat/shared-types";
+import { FlowStateStore } from "../../infrastructure/chatbot/flow-state-store.js";
+import { AppError, badRequest, notFound } from "../../shared/errors/app-error.js";
 import { createPagination } from "../../shared/pagination/create-pagination.js";
 import { BillingService } from "./billing-service.js";
 
 const billingService = new BillingService();
+const flowStateStore = new FlowStateStore();
+const conversationActions = new ConversationActionService();
 
 type FlowNode = ChatbotFlowGraph["nodes"][number];
 type FlowEdge = ChatbotFlowGraph["edges"][number];
@@ -22,6 +29,7 @@ type RuntimeResult = {
   handover: boolean;
   reason?: string;
   visitedNodeIds: string[];
+  state?: ChatbotRuntimeState | null;
 };
 
 function textValue(value: unknown, fallback = "") {
@@ -87,6 +95,7 @@ function validateGraph(graph: ChatbotFlowGraph) {
   const errors: string[] = [];
   const nodeIds = new Set(graph.nodes.map((node) => node.id));
   const startNodes = graph.nodes.filter((node) => node.type === "start");
+  if (graph.nodes.some(node => node.type === "api_webhook")) errors.push("API webhook actions are not supported in this release. Replace them with a human handover or another supported node before saving/publishing.");
 
   if (startNodes.length !== 1) {
     errors.push("Flow must contain exactly one start node.");
@@ -307,13 +316,13 @@ export class ChatbotService {
   async deleteChatbot(tenantId: string, id: string) {
     await this.assertChatbotExists(tenantId, id);
     await prisma.chatbot.update({
-      where: { id },
+      where: { id, tenantId, deletedAt: null },
       data: {
         status: "ARCHIVED",
         deletedAt: new Date(),
         flows: {
           updateMany: {
-            where: { deletedAt: null },
+            where: { tenantId, deletedAt: null },
             data: {
               isActive: false,
               deletedAt: new Date()
@@ -363,6 +372,21 @@ export class ChatbotService {
       throw badRequest("Save a valid flow before publishing.");
     }
 
+    for (const node of graphFromJson(latest.graph).nodes) {
+      if (node.type === "api_webhook") throw badRequest("API webhook actions are not supported in this release. Remove or replace the webhook node before publishing.");
+      if (node.type === "create_order") {
+        const id = z.string().uuid().safeParse(node.data.productId);
+        const quantity = z.coerce.number().int().min(1).max(999).safeParse(node.data.quantity ?? 1);
+        if (!id.success || !quantity.success || !await prisma.product.findFirst({ where: { id: id.data, tenantId, deletedAt: null, status: "ACTIVE" }, select: { id: true } })) throw badRequest(`Configure an active product and quantity for ${node.data.label ?? node.id}.`);
+      }
+      if (node.type === "appointment_booking") {
+        const serviceId = z.string().uuid().safeParse(node.data.serviceId);
+        const staffId = z.string().uuid().safeParse(node.data.staffUserId);
+        if (!serviceId.success || !staffId.success || !await prisma.serviceOffering.findFirst({ where: { id: serviceId.data, tenantId, deletedAt: null, isActive: true }, select: { id: true } }) || !await prisma.tenantMember.findFirst({ where: { tenantId, userId: staffId.data, deletedAt: null, status: "ACTIVE" }, select: { id: true } })) throw badRequest(`Configure an active service and staff member for ${node.data.label ?? node.id}.`);
+        if (node.data.timezone && !isValidTimeZone(String(node.data.timezone))) throw badRequest("Use a valid appointment timezone.");
+      }
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       await tx.chatbotFlow.updateMany({
         where: { tenantId, chatbotId, deletedAt: null },
@@ -399,7 +423,7 @@ export class ChatbotService {
       throw badRequest("Save a valid flow before testing.");
     }
 
-    const result = this.executeGraph(graphFromJson(activeFlow.graph), input.message);
+    const result = await this.executeGraph(graphFromJson(activeFlow.graph), input.message, activeFlow.id, input.state);
 
     return {
       chatbot: serializeChatbot(chatbot),
@@ -412,11 +436,20 @@ export class ChatbotService {
     };
   }
 
-  async executePublishedFlow(tenantId: string, message: string): Promise<RuntimeResult> {
+  async executePublishedFlow(tenantId: string, message: string, conversationId: string, chatbotId?: string): Promise<RuntimeResult> {
+    const conversation = await prisma.conversation.findFirst({
+      where: { id: conversationId, tenantId, deletedAt: null }, select: { id: true }
+    });
+    if (!conversation) throw notFound("Conversation not found");
+    return flowStateStore.withLock(tenantId, conversationId, () => this.continuePublishedFlow(tenantId, message, conversationId, chatbotId));
+  }
+
+  private async continuePublishedFlow(tenantId: string, message: string, conversationId: string, chatbotId?: string): Promise<RuntimeResult> {
     const chatbot = await prisma.chatbot.findFirst({
       where: {
         tenantId,
         status: "ACTIVE",
+        ...(chatbotId ? { id: chatbotId } : {}),
         deletedAt: null,
         flows: {
           some: {
@@ -439,13 +472,21 @@ export class ChatbotService {
 
     const activeFlow = chatbot?.flows[0];
     if (!activeFlow) {
+      await flowStateStore.save(tenantId, conversationId, null);
       return { handled: false, replies: [], handover: false, reason: "no_active_flow", visitedNodeIds: [] };
     }
 
-    return this.executeGraph(graphFromJson(activeFlow.graph), message);
+    const state = await flowStateStore.load(tenantId, conversationId);
+    const result = await this.executeGraph(graphFromJson(activeFlow.graph), message, activeFlow.id, state, { tenantId, conversationId });
+    await flowStateStore.save(tenantId, conversationId, result.state ?? null);
+    return result;
   }
 
-  private executeGraph(graph: ChatbotFlowGraph, message: string): RuntimeResult {
+  private async executeGraph(graph: ChatbotFlowGraph, message: string, flowId: string, state?: ChatbotRuntimeState | null, live?: { tenantId: string; conversationId: string }): Promise<RuntimeResult> {
+    // Previously published flows must hand over explicitly rather than fall through to AI.
+    if (graph.nodes.some(node => node.type === "api_webhook")) {
+      return { handled: true, replies: ["A team member needs to help with this request. No external action has been performed."], handover: true, reason: "webhook_unsupported", visitedNodeIds: [] };
+    }
     const validation = validateGraph(graph);
     if (!validation.valid) {
       return {
@@ -468,8 +509,15 @@ export class ChatbotService {
     const start = graph.nodes.find((node) => node.type === "start");
     const firstEdge = start ? (edgesBySource.get(start.id) ?? [])[0] : undefined;
     let current = firstEdge ? nodesById.get(firstEdge.target) : undefined;
+    const waiting = state?.flowId === flowId ? nodesById.get(state.waitingNodeId) : undefined;
+    const resuming = waiting && ["question", "collect_info", "buttons", "list", "create_order", "appointment_booking"].includes(waiting.type);
+    const answers = resuming && state ? { ...state.answers, [waiting.id]: message.slice(0, 2000) } : {};
+    if (resuming) {
+      const next = findNextEdge(edgesBySource.get(waiting.id) ?? [], waiting, message);
+      current = ["create_order", "appointment_booking"].includes(waiting.type) ? waiting : next ? nodesById.get(next.target) : undefined;
+    }
     const replies: string[] = [];
-    const visitedNodeIds: string[] = start ? [start.id] : [];
+    const visitedNodeIds: string[] = resuming ? [waiting.id] : start ? [start.id] : [];
     let guard = 0;
 
     while (current && guard < 30) {
@@ -482,17 +530,52 @@ export class ChatbotService {
         return { handled: true, replies, handover: true, reason: "human_handover", visitedNodeIds };
       }
 
+      if (current.type === "create_order" || current.type === "appointment_booking") {
+        if (!live) {
+          replies.push("Preview only: this step collects details and asks for confirmation before saving a real " + (current.type === "create_order" ? "draft order." : "appointment."));
+          return { handled: true, replies, handover: false, reason: "action_preview", visitedNodeIds };
+        }
+        const origin = { type: "flow" as const, id: flowId, nodeId: current.id };
+        try {
+          const response = resuming && waiting.id === current.id
+            ? await conversationActions.respond(live.tenantId, live.conversationId, message, origin) : null;
+          if (response?.done) {
+            replies.push(response.reply);
+            if (!response.recordId) return { handled: true, replies, handover: false, reason: "action_cancelled", visitedNodeIds };
+          } else {
+            const action = response ?? await conversationActions.prepare(live.tenantId, live.conversationId, {
+              kind: current.type === "create_order" ? "order" : "booking",
+              productId: textValue(current.data.productId) || undefined,
+              quantity: Number(current.data.quantity ?? 1),
+              serviceId: textValue(current.data.serviceId) || undefined,
+              staffUserId: textValue(current.data.staffUserId) || undefined,
+              timezone: textValue(current.data.timezone) || undefined,
+              startsAt: textValue(answers[textValue(current.data.startsAtAnswerId)]) || undefined,
+              customerName: textValue(answers[textValue(current.data.customerNameAnswerId)]) || undefined,
+              notes: textValue(answers[textValue(current.data.notesAnswerId)]) || undefined
+            }, origin);
+            replies.push(action.reply);
+            return { handled: true, replies, handover: false, reason: "waiting_for_customer", visitedNodeIds, state: { flowId, waitingNodeId: current.id, answers } };
+          }
+        } catch (error) {
+          replies.push(error instanceof AppError && error.statusCode < 500 ? error.message : "The action could not be saved. Please contact our team.");
+          return { handled: true, replies, handover: true, reason: "action_failed", visitedNodeIds };
+        }
+        const edge = findNextEdge(edgesBySource.get(current.id) ?? [], current, message);
+        current = edge ? nodesById.get(edge.target) : undefined;
+        continue;
+      }
+
       const reply = nodeReply(current);
       if (reply) {
         replies.push(reply);
       }
 
-      if (current.type === "question" || current.type === "collect_info") {
-        return { handled: replies.length > 0, replies, handover: false, reason: "waiting_for_customer", visitedNodeIds };
-      }
-
-      if (current.type === "api_webhook") {
-        return { handled: replies.length > 0, replies, handover: true, reason: "webhook_placeholder", visitedNodeIds };
+      if (["question", "collect_info", "buttons", "list"].includes(current.type)) {
+        return {
+          handled: true, replies, handover: false, reason: "waiting_for_customer", visitedNodeIds,
+          state: { flowId, waitingNodeId: current.id, answers }
+        };
       }
 
       if (current.type === "end") {
@@ -504,7 +587,7 @@ export class ChatbotService {
     }
 
     return {
-      handled: replies.length > 0,
+      handled: Boolean(resuming) || replies.length > 0,
       replies,
       handover: false,
       reason: guard >= 30 ? "max_steps_reached" : "completed",

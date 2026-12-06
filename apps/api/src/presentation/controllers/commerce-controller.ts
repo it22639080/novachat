@@ -7,16 +7,21 @@ import {
   ordersQuerySchema,
   orderStatusUpdateSchema,
   orderUpdateSchema,
+  orderRestockSchema,
+  stockAdjustmentSchema,
+  stockMovementsQuerySchema,
   productCategoryInputSchema,
   productInputSchema,
   productsQuerySchema,
   productUpdateSchema
 } from "@novachat/shared-types";
 import { AiCommerceToolService, CommerceService } from "../../application/services/commerce-service.js";
+import { InventoryService } from "../../application/services/inventory-service.js";
 import { unauthorized } from "../../shared/errors/app-error.js";
 import { sendSuccess } from "../../shared/http/api-response.js";
 
 const commerceService = new CommerceService();
+const inventoryService = new InventoryService();
 const aiCommerceToolService = new AiCommerceToolService();
 
 function tenantIdFromRequest(req: Request) {
@@ -36,6 +41,26 @@ function actorFromRequest(req: Request) {
 }
 
 export class CommerceController {
+  async confirmationConversations(req: Request, res: Response) {
+    const { id } = commerceIdParamSchema.parse(req.params);
+    sendSuccess(res, await commerceService.confirmationConversations(tenantIdFromRequest(req), id));
+  }
+  async stockHistory(req: Request, res: Response) {
+    const { id } = commerceIdParamSchema.parse(req.params);
+    sendSuccess(res, await inventoryService.history(tenantIdFromRequest(req), id, stockMovementsQuerySchema.parse(req.query)));
+  }
+
+  async adjustStock(req: Request, res: Response) {
+    const { id } = commerceIdParamSchema.parse(req.params);
+    sendSuccess(res, await inventoryService.adjust(tenantIdFromRequest(req), id, stockAdjustmentSchema.parse(req.body), actorFromRequest(req)));
+  }
+
+  async restockOrder(req: Request, res: Response) {
+    const { id } = commerceIdParamSchema.parse(req.params);
+    const tenantId = tenantIdFromRequest(req);
+    await inventoryService.restock(tenantId, id, orderRestockSchema.parse(req.body), actorFromRequest(req));
+    sendSuccess(res, await commerceService.order(tenantId, id));
+  }
   async productCategories(req: Request, res: Response) {
     const result = await commerceService.productCategories(tenantIdFromRequest(req));
     sendSuccess(res, result);
@@ -60,7 +85,7 @@ export class CommerceController {
   async createProduct(req: Request, res: Response) {
     const result = await commerceService.createProduct(
       tenantIdFromRequest(req),
-      productInputSchema.parse(req.body)
+      productInputSchema.parse(req.body), actorFromRequest(req)
     );
     sendSuccess(res, result, 201);
   }
@@ -70,7 +95,7 @@ export class CommerceController {
     const result = await commerceService.updateProduct(
       tenantIdFromRequest(req),
       id,
-      productUpdateSchema.parse(req.body)
+      productUpdateSchema.parse(req.body), actorFromRequest(req)
     );
     sendSuccess(res, result);
   }

@@ -2,12 +2,16 @@ import type { Metadata } from "next";
 import { ThemeProvider } from "@novachat/ui";
 import { AuthProvider } from "@/components/auth/auth-provider";
 import "./globals.css";
+import "./nova-theme.css";
 
 export const metadata: Metadata = {
   title: "NovaChat AI",
   description: "Enterprise AI messaging platform for WhatsApp-first businesses.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, title: "NovaChat", statusBarStyle: "default" },
   icons: {
-    icon: "/icon.svg"
+    icon: "/icon.svg",
+    apple: "/icons/icon-192.png"
   }
 };
 

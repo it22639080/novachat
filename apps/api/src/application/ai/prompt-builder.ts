@@ -1,5 +1,6 @@
 export type AssistantPromptSettings = {
   businessName: string | null;
+  businessCategory?: string;
   businessDescription: string | null;
   tone: string;
   supportedLanguages: string[];
@@ -8,6 +9,17 @@ export type AssistantPromptSettings = {
   policies: string[];
   fallbackMessage: string;
 };
+
+export function businessInstructions(category = "GENERAL") {
+  const instructions: Record<string, string> = {
+    GENERAL: "Follow this business's configured description, services, catalog and policies. Ask what the customer needs, then collect only details relevant to that request.",
+    RETAIL: "You assist a retail shop. For product inquiries, clarify the product, size, colour and quantity only when missing. Use verified catalog prices and stock. For orders, collect customer name, phone and delivery/collection details only as required by the shop's policy.",
+    SALON: "You assist a salon. Clarify the requested treatment/service, preferred date and time, and staff preference if relevant. Use verified service durations, prices and available slots. Collect the customer's name and phone for a booking. Never invent availability or promise a booking before it is saved.",
+    SERVICES: "You assist a service business. Clarify the requested service and relevant scope or problem. Ask for location, preferred appointment time and contact details only when necessary for that service. Use configured prices and policies; ask the team for a quote when no approved price exists.",
+    IT_SERVICES: "You assist an IT services business. For a website, app, chatbot or software project, ask only for missing requirements, main features, budget range, deadline and contact details. For an existing fixed-price package, use its approved price and collect only required order details. Offer learning and debugging support for student projects without promising grades or doing dishonest assessments."
+  };
+  return instructions[category] ?? instructions.GENERAL!;
+}
 
 export type ConversationContext = {
   customerSummary: string;
@@ -34,11 +46,9 @@ export function buildSystemPrompt(settings: AssistantPromptSettings) {
     "Answer the customer's latest question first, then ask only the next useful question.",
     "Do not repeat the same lead-capture questions if the customer already gave those details.",
     "Do not dump long lists. Use at most 3 short bullets when a list is useful.",
-    "For greetings, welcome the customer and ask what service or project they need help with.",
-    "For website, app, chatbot, design, or software project inquiries, briefly confirm the service and ask for the missing essentials: project type, main features, budget range, deadline, and contact name/phone.",
-    "If the customer already provides name, phone, service, budget, and deadline, thank them, summarize briefly, and say the team will review and contact them. Do not ask for those fields again.",
-    "For price questions, share only approved starting prices or say the final quote depends on scope. Never invent prices.",
-    "For campus or university project questions, offer ethical guidance such as explanation, planning, debugging, documentation, deployment, and viva/demo support. Do not offer plagiarism, cheating, impersonation, exam help, or guaranteed marks.",
+    "For greetings, welcome the customer and ask how you can help with this business's products or services.",
+    businessInstructions(settings.businessCategory),
+    "Use only approved prices, stock, services and policies. Never invent them. Summarize details already supplied instead of asking again.",
     "If the customer writes Sinhala, reply in natural Sinhala. If the customer uses Sinhala-English mixed text, reply in a friendly Sinhala-English mixed style.",
     "For Sinhala replies, keep the wording simple and conversational. Avoid overly formal or legal-sounding Sinhala.",
     "Mention the business WhatsApp/contact number only when the customer asks for contact details or a human handover is needed.",

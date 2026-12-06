@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { apiClient } from "@/lib/api-client";
+import { apiClient, SESSION_REFRESH_EVENT } from "@/lib/api-client";
+import { disablePhoneNotifications } from "@/lib/phone-notifications";
 import type { AuthState, TenantAccess } from "@/lib/auth-types";
 
 type AuthContextValue = AuthState & {
@@ -51,6 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     activeTenant: null
   });
   const [loading, setLoading] = React.useState(true);
+  const isPublicStore = pathname.startsWith("/store/");
 
   const refreshSession = React.useCallback(async () => {
     try {
@@ -68,7 +70,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
+    if (isPublicStore) { setLoading(false); return; }
     void refreshSession();
+  }, [isPublicStore, refreshSession]);
+
+  React.useEffect(() => {
+    const onRefresh = () => { void refreshSession(); };
+    window.addEventListener(SESSION_REFRESH_EVENT, onRefresh);
+    return () => window.removeEventListener(SESSION_REFRESH_EVENT, onRefresh);
   }, [refreshSession]);
 
   React.useEffect(() => {
@@ -76,7 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const publicPath = publicPaths.some((path) => pathname.startsWith(path));
+    const publicPath = pathname.startsWith("/store/") || publicPaths.some((path) => pathname.startsWith(path));
 
     if (!state.user && !publicPath) {
       router.replace("/login");
@@ -115,10 +124,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           activeTenant: data.activeTenant
         });
         if (data.verificationToken) {
-          router.replace(`/verify-email?token=${encodeURIComponent(data.verificationToken)}` as never);
+          router.replace(`/verify-email#token=${encodeURIComponent(data.verificationToken)}` as never);
           return;
         }
-        router.replace("/account-status" as never);
+        router.replace("/verify-email" as never);
       },
       async switchTenant(tenantId: string) {
         const data = await apiClient.post<{ user: AuthState["user"]; activeTenant: TenantAccess }>(
@@ -133,6 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         router.replace(tenantCanOpenDashboard(data.activeTenant) ? "/dashboard" : ("/account-status" as never));
       },
       async logout() {
+        await disablePhoneNotifications().catch(() => undefined);
         await apiClient.post("/auth/logout");
         setState({ user: null, tenants: [], activeTenant: null });
         router.replace("/login");

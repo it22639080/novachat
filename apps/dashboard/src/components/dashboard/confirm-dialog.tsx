@@ -2,6 +2,7 @@
 
 import { AlertTriangle } from "lucide-react";
 import { Button, Card, CardContent } from "@novachat/ui";
+import { WorkspaceDialog } from "./workspace-dialog";
 
 export function ConfirmDialog({
   open,
@@ -18,13 +19,9 @@ export function ConfirmDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  if (!open) {
-    return null;
-  }
-
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-background/70 p-4 backdrop-blur-sm">
-      <Card className="w-full max-w-md">
+    <WorkspaceDialog open={open} onClose={onCancel} label={title} className="max-w-md">
+      <Card className="w-full border-0 shadow-none">
         <CardContent className="p-5">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300">
@@ -45,6 +42,6 @@ export function ConfirmDialog({
           </div>
         </CardContent>
       </Card>
-    </div>
+    </WorkspaceDialog>
   );
 }

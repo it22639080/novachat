@@ -2,8 +2,10 @@ import { prisma } from "@novachat/database";
 import type { NextFunction, Request, Response } from "express";
 import { forbidden, paymentRequired, unauthorized } from "../../shared/errors/app-error.js";
 
+import { effectiveSubscriptionOrder, effectiveSubscriptionWhere, hasSubscriptionAccess } from "../../application/services/subscription-billing.js";
+
 const approvedTenantStatuses = ["ACTIVE", "APPROVED"] as const;
-const activeSubscriptionStatuses = ["TRIAL", "TRIALING", "ACTIVE"] as const;
+
 
 export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   if (!req.user) {
@@ -74,29 +76,19 @@ export function requireActiveSubscription(req: Request, _res: Response, next: Ne
     }
 
     const subscription = await prisma.subscription.findFirst({
-      where: {
-        tenantId,
-        deletedAt: null
-      },
+      where: effectiveSubscriptionWhere(tenantId),
       select: {
         status: true,
         currentPeriodEnd: true,
         endAt: true
       },
-      orderBy: { createdAt: "desc" }
+      orderBy: effectiveSubscriptionOrder
     });
 
-    const periodEnd = subscription?.endAt ?? subscription?.currentPeriodEnd;
-    const isExpired = periodEnd ? periodEnd.getTime() < Date.now() : false;
-
-    if (
-      !subscription ||
-      isExpired ||
-      !activeSubscriptionStatuses.includes(subscription.status as (typeof activeSubscriptionStatuses)[number])
-    ) {
+    if (!hasSubscriptionAccess(subscription)) {
       throw paymentRequired(
         "SUBSCRIPTION_INACTIVE",
-        "Your subscription is inactive or expired. Please renew your plan to continue."
+        "Your subscription is inactive or expired. Contact support to renew after paying by bank transfer."
       );
     }
 

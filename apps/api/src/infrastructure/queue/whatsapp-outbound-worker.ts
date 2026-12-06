@@ -1,3 +1,5 @@
+import { assertConversationMessagingAccess, isMessagingAccessBlocked } from "../../application/services/subscription-billing.js";
+import { AppointmentReminderService } from "../../application/services/appointment-reminder-service.js";
 import { Worker } from "bullmq";
 import { prisma } from "@novachat/database";
 import { env } from "../../config/env.js";
@@ -11,13 +13,14 @@ import type { WhatsAppOutboundQueueJob } from "./queue.js";
 
 const redisUrl = new URL(env.REDIS_URL);
 const usageService = new UsageService();
+const reminders = new AppointmentReminderService();
 
 function isAuthenticationFailure(error: unknown) {
   return error instanceof AppError && ["AUTH_FAILURE", "SESSION_EXPIRED"].includes(error.code);
 }
 
-function isUsageLimit(error: unknown) {
-  return error instanceof AppError && error.code.includes("LIMIT");
+function isSendingBlocked(error: unknown) {
+  return error instanceof AppError && (error.code === "REMINDER_BLOCKED" || error.code.includes("LIMIT") || isMessagingAccessBlocked(error));
 }
 
 export function startWhatsAppOutboundWorker() {
@@ -41,12 +44,22 @@ export function startWhatsAppOutboundWorker() {
         data: { status: "PROCESSING", attempts: { increment: 1 } }
       });
 
+      let providerAccepted = false;
       let reservation: Awaited<ReturnType<UsageService["reserveWhatsappMessage"]>> | null = null;
 
       try {
+        if (data.reminder) {
+          const prior = await prisma.whatsAppOutboundJob.findFirst({ where: { id: data.outboundJobId, tenantId: data.tenantId }, select: { status: true } });
+          if (prior?.status === "SENT") { await reminders.finish(data.tenantId, data.reminder, true); return { alreadySent: true }; }
+          await reminders.assertDispatch(data);
+        }
         reservation = await usageService.reserveWhatsappMessage(data.tenantId);
+        await assertConversationMessagingAccess(data.tenantId, data.conversationId);
         const provider = whatsAppProviderRegistry.get(data.providerType);
-        const result = await provider.sendText({
+        // Queue delay, quota checks and account checks may outlive a cancellation/reschedule.
+        if (data.reminder) await reminders.assertDispatch(data);
+        if (data.media && !provider.sendMedia) throw new AppError({ statusCode: 400, code: "MEDIA_UNSUPPORTED", message: "This provider cannot send attachments." });
+        const result = data.media ? await provider.sendMedia!({ tenantId: data.tenantId, connectionId: data.connectionId, recipient: data.recipient, text: data.text, internalMessageId: data.internalMessageId, media: data.media }) : data.template && provider.sendTemplate ? await provider.sendTemplate({ tenantId: data.tenantId, connectionId: data.connectionId, recipient: data.recipient, template: data.template }) : await provider.sendText({
           tenantId: data.tenantId,
           connectionId: data.connectionId,
           recipient: data.recipient,
@@ -54,6 +67,7 @@ export function startWhatsAppOutboundWorker() {
           internalMessageId: data.internalMessageId
         });
 
+        providerAccepted = true;
         await usageService.recordWhatsappMessage(data.tenantId, {
           source: data.origin.toLowerCase(),
           providerType: data.providerType,
@@ -69,6 +83,7 @@ export function startWhatsAppOutboundWorker() {
           rawResponse: result.rawResponse
         });
 
+        if (data.reminder) await reminders.finish(data.tenantId, data.reminder, true);
         publishTenantEvent(data.tenantId, "message:new", {
           conversationId: data.conversationId,
           messageId: data.internalMessageId,
@@ -81,20 +96,21 @@ export function startWhatsAppOutboundWorker() {
 
         return result;
       } catch (error) {
-        if (reservation) {
+        if (reservation && !providerAccepted) {
           await usageService.releaseWhatsappReservation(data.tenantId, reservation);
         }
 
         const message = error instanceof Error ? error.message : "WhatsApp outbound send failed";
-        const shouldRetry = job.attemptsMade < 2 && !isAuthenticationFailure(error) && !isUsageLimit(error);
+        const shouldRetry = !(data.reminder && providerAccepted) && job.attemptsMade < 2 && !isAuthenticationFailure(error) && !isSendingBlocked(error);
         await whatsAppOutboundService.markFailed({
           tenantId: data.tenantId,
           outboundJobId: data.outboundJobId,
           internalMessageId: data.internalMessageId,
           reason: message,
-          blocked: isUsageLimit(error)
+          blocked: isSendingBlocked(error)
         });
 
+        if (data.reminder && !shouldRetry) await reminders.finish(data.tenantId, data.reminder, false, message);
         logger.error(
           {
             jobId: job.id,

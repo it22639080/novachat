@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -284,7 +285,7 @@ export default function KnowledgeBasePage() {
             <Database className="h-3.5 w-3.5" />
             Tenant RAG Knowledge
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Knowledge Base</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Knowledge Base</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Upload approved business knowledge, process embeddings, and test retrieval before live automation.
           </p>

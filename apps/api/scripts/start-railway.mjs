@@ -17,6 +17,7 @@ function startProcess(name, args) {
   children.set(name, child);
 
   child.on("error", (error) => {
+    children.delete(name);
     console.error(`[${name}] failed to start`, error);
     shutdown(1);
   });
@@ -25,7 +26,8 @@ function startProcess(name, args) {
     children.delete(name);
     if (shuttingDown) return;
 
-    const exitCode = code ?? (signal ? 1 : 0);
+    // Either child exiting unexpectedly must trigger the host's failure restart policy.
+    const exitCode = code && code !== 0 ? code : 1;
     console.error(`[${name}] exited`, { code, signal });
     shutdown(exitCode);
   });
@@ -46,12 +48,11 @@ function shutdown(exitCode = 0) {
 
   const forceKillTimer = setTimeout(() => {
     for (const [name, child] of children.entries()) {
-      if (!child.killed) {
-        console.warn(`[${name}] force stopping`);
-        child.kill("SIGKILL");
-      }
+      // `killed` only says a signal was sent; it does not mean the child exited.
+      console.warn(`[${name}] force stopping`);
+      child.kill("SIGKILL");
     }
-  }, 10_000);
+  }, 30_000);
 
   const exitWhenDone = setInterval(() => {
     if (children.size === 0) {

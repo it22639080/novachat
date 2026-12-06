@@ -1,0 +1,1 @@
+ALTER TABLE "TenantAiSettings" ADD COLUMN "businessCategory" TEXT NOT NULL DEFAULT 'GENERAL';

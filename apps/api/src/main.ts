@@ -3,7 +3,7 @@ import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { logger } from "./infrastructure/logger/logger.js";
 import { startWhatsAppOutboundWorker } from "./infrastructure/queue/whatsapp-outbound-worker.js";
-import { createRealtimeServer } from "./infrastructure/realtime/realtime.js";
+import { closeRealtimeServer, createRealtimeServer } from "./infrastructure/realtime/realtime.js";
 import { waitForDatabase, waitForRedis } from "./infrastructure/startup/startup-checks.js";
 import { whatsAppWebSessionManager } from "./infrastructure/whatsapp-web/whatsapp-web-session-manager.js";
 
@@ -24,18 +24,16 @@ async function bootstrap() {
     isShuttingDown = true;
     logger.info({ signal }, "NovaChat API shutting down");
 
-    await new Promise<void>((resolve, reject) => {
-      httpServer.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        resolve();
-      });
+    const closingHttp = closeRealtimeServer(httpServer).catch((error) => {
+      logger.error({ err: error }, "API HTTP shutdown failed");
     });
-    await Promise.all(workers.map((worker) => worker.close()));
-    await whatsAppWebSessionManager.shutdown();
+    try {
+      // Finish in-flight outbound jobs while their WhatsApp socket is still open.
+      await Promise.all(workers.map((worker) => worker.close()));
+    } finally {
+      await whatsAppWebSessionManager.shutdown();
+    }
+    await closingHttp;
     await prisma.$disconnect();
     logger.info("NovaChat API shutdown complete");
   }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { paginationQuerySchema } from "./pagination.js";
+import { emptyStringToUndefined, paginationQuerySchema } from "./pagination.js";
 
 export const customerStatusSchema = z.enum(["ACTIVE", "BLOCKED", "ARCHIVED"]);
 export const leadStatusSchema = z.enum(["OPEN", "WON", "LOST", "ARCHIVED"]);
@@ -17,8 +17,8 @@ export const customersQuerySchema = paginationQuerySchema.extend({
 });
 
 export const customerInputSchema = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  email: z.string().trim().email().toLowerCase().optional(),
+  name: z.preprocess(emptyStringToUndefined, z.string().trim().min(1).max(120).optional()),
+  email: z.preprocess(emptyStringToUndefined, z.string().trim().email("Enter a valid email address.").toLowerCase().optional()),
   phone: z.string().trim().min(5).max(32),
   status: customerStatusSchema.default("ACTIVE"),
   customFields: z.record(z.unknown()).optional()

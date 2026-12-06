@@ -1,98 +1,108 @@
 "use client";
-
 import * as React from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@novachat/ui";
+import { Button, Card, CardContent, CardDescription, CardHeader } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
 import { apiClient } from "@/lib/api-client";
 
-type VerifyResponse = {
-  emailVerified: boolean;
-};
-
 export default function VerifyEmailPage() {
-  return (
-    <React.Suspense
-      fallback={
-        <Card>
-          <CardHeader>
-            <CardTitle>Verify email</CardTitle>
-            <CardDescription>Preparing email verification...</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-start gap-3 rounded-lg border bg-card p-4">
-              <Loader2 className="mt-0.5 h-5 w-5 animate-spin text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">Loading verification link...</p>
-            </div>
-          </CardContent>
-        </Card>
-      }
-    >
-      <VerifyEmailContent />
-    </React.Suspense>
+  const { refreshSession, user } = useAuth();
+  const [token, setToken] = React.useState("");
+  const [message, setMessage] = React.useState(
+    "Check your inbox and spam folder for a verification link."
   );
-}
-
-function VerifyEmailContent() {
-  const searchParams = useSearchParams();
-  const { refreshSession } = useAuth();
-  const [status, setStatus] = React.useState<"loading" | "success" | "error">("loading");
-  const [message, setMessage] = React.useState("Verifying your email address...");
-
+  const [error, setError] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [verified, setVerified] = React.useState(false);
+  const tokenLoaded = React.useRef(false);
   React.useEffect(() => {
-    const token = searchParams.get("token");
-
-    if (!token) {
-      setStatus("error");
-      setMessage("Verification token is missing. Please use the link from your email.");
-      return;
+    if (tokenLoaded.current) return;
+    tokenLoaded.current = true;
+    const url = new URL(window.location.href);
+    setToken(
+      new URLSearchParams(url.hash.slice(1)).get("token") ?? url.searchParams.get("token") ?? ""
+    );
+    window.history.replaceState(null, "", url.pathname);
+  }, []);
+  async function verify() {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiClient.post("/auth/verify-email", { token });
+      setVerified(true);
+      setToken("");
+      setMessage("Email verified. Your workspace can now be reviewed by an administrator.");
+      await refreshSession();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Verification failed.");
+    } finally {
+      setBusy(false);
     }
-
-    let cancelled = false;
-
-    async function verify() {
-      try {
-        await apiClient.post<VerifyResponse>("/auth/verify-email", { token });
-        await refreshSession();
-        if (!cancelled) {
-          setStatus("success");
-          setMessage("Email verified. Your workspace is now waiting for admin approval.");
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setStatus("error");
-          setMessage(error instanceof Error ? error.message : "Email verification failed.");
-        }
-      }
+  }
+  async function resend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    const email = String(new FormData(event.currentTarget).get("email"));
+    try {
+      const data = await apiClient.post<{ message: string; verificationToken?: string }>(
+        "/auth/resend-verification",
+        { email }
+      );
+      setMessage(
+        data.verificationToken ? "Development: link ready. Click Verify email." : data.message
+      );
+      if (data.verificationToken) setToken(data.verificationToken);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to resend verification.");
+    } finally {
+      setBusy(false);
     }
-
-    void verify();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshSession, searchParams]);
-
-  const Icon = status === "success" ? CheckCircle2 : status === "error" ? XCircle : Loader2;
-
+  }
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Verify email</CardTitle>
-        <CardDescription>NovaChat checks ownership before sending the account to admin review.</CardDescription>
+        <h1 data-slot="card-title">Verify your email</h1>
+        <CardDescription>Verify ownership of your email before workspace approval.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-start gap-3 rounded-lg border bg-card p-4">
-          <Icon
-            className={status === "loading" ? "mt-0.5 h-5 w-5 animate-spin text-muted-foreground" : "mt-0.5 h-5 w-5"}
-          />
-          <p className="text-sm text-muted-foreground">{message}</p>
-        </div>
-        <Button asChild className="w-full">
-          <Link href="/account-status">View account status</Link>
-        </Button>
+        <p className="text-sm text-muted-foreground">{message}</p>
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+        {token && !verified ? (
+          <Button className="w-full" disabled={busy} onClick={() => void verify()}>
+            {busy ? "Verifying..." : "Verify email"}
+          </Button>
+        ) : null}
+        {!verified ? (
+          <form onSubmit={resend} className="space-y-3">
+            <label className="block text-sm">
+              Account email
+              <input
+                name="email"
+                type="email"
+                required
+                defaultValue={user?.email ?? ""}
+                className="mt-1 h-10 w-full rounded-md border bg-background px-3"
+              />
+            </label>
+            <Button variant="outline" className="w-full" disabled={busy}>
+              Resend verification link
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              Wait one minute before requesting another link. Only the newest link will work.
+            </p>
+          </form>
+        ) : null}
+        <Link href="/account-status" className="block text-sm underline">
+          View account status
+        </Link>
+        <Link href="/login" className="block text-sm underline">
+          Back to login
+        </Link>
       </CardContent>
     </Card>
   );

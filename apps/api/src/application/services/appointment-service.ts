@@ -1,4 +1,8 @@
+import { AppointmentReminderService } from "./appointment-reminder-service.js";
+import { createWorkspaceAlerts } from "./workspace-alerts.js";
+import { assertSubscriptionAccess, billingTransaction } from "./subscription-billing.js";
 import { Prisma, prisma } from "@novachat/database";
+import { addCalendarDays, dateTimeInTimeZone, isValidTimeZone, zonedTimeCandidates } from "@novachat/shared-types";
 import type {
   AiAppointmentToolInput,
   AppointmentInput,
@@ -42,10 +46,10 @@ function timeToMinutes(value: string) {
   return Number(hours) * 60 + Number(minutes);
 }
 
-function dateTimeFromDayAndMinute(date: string, minuteOfDay: number) {
+function timeFromMinute(minuteOfDay: number) {
   const hours = Math.floor(minuteOfDay / 60).toString().padStart(2, "0");
   const minutes = (minuteOfDay % 60).toString().padStart(2, "0");
-  return new Date(`${date}T${hours}:${minutes}:00.000Z`);
+  return `${hours}:${minutes}`;
 }
 
 function utcDayOfWeek(date: string) {
@@ -218,12 +222,12 @@ async function assertNoOverlap(params: {
   startsAt: Date;
   endsAt: Date;
   excludeAppointmentId?: string;
-}) {
+}, tx: Prisma.TransactionClient = prisma) {
   if (!params.staffUserId) {
     return;
   }
 
-  const existing = await prisma.appointment.findFirst({
+  const existing = await tx.appointment.findFirst({
     where: {
       tenantId: params.tenantId,
       staffUserId: params.staffUserId,
@@ -383,7 +387,6 @@ export class AppointmentService {
   async availability(tenantId: string, query: AvailabilityQuery) {
     const service = await assertService(tenantId, query.serviceId);
     const duration = query.slotMinutes ?? service?.durationMinutes ?? 30;
-    const dayOfWeek = utcDayOfWeek(query.date);
 
     if (query.staffUserId) {
       await assertStaffMembership(tenantId, query.staffUserId);
@@ -394,7 +397,6 @@ export class AppointmentService {
         tenantId,
         deletedAt: null,
         isActive: true,
-        dayOfWeek,
         ...(query.staffUserId ? { staffUserId: query.staffUserId } : {})
       },
       include: availabilityInclude,
@@ -410,30 +412,41 @@ export class AppointmentService {
     }> = [];
 
     for (const window of availability) {
+      if (!isValidTimeZone(window.timezone)) throw badRequest("Staff availability has an invalid timezone");
       const windowStart = timeToMinutes(window.startsAt);
       const windowEnd = timeToMinutes(window.endsAt);
-      for (let cursor = windowStart; cursor + duration <= windowEnd; cursor += duration) {
-        const startsAt = dateTimeFromDayAndMinute(query.date, cursor);
-        const endsAt = addMinutes(startsAt, duration);
-        const overlap = await prisma.appointment.findFirst({
-          where: {
-            tenantId,
-            staffUserId: window.staffUserId,
-            status: { in: [...bookableStatuses] },
-            deletedAt: null,
-            startsAt: { lt: endsAt },
-            endsAt: { gt: startsAt }
-          },
-          select: { id: true }
-        });
+      // The requested day is in the viewer's timezone; staff may work on a different local date.
+      for (const dayOffset of [-2, -1, 0, 1, 2]) {
+        const staffDate = addCalendarDays(query.date, dayOffset);
+        if (utcDayOfWeek(staffDate) !== window.dayOfWeek) continue;
+        const windowEndsAt = zonedTimeCandidates(staffDate, window.endsAt, window.timezone).at(-1);
+        if (!windowEndsAt) continue;
+        for (let cursor = windowStart; cursor + duration <= windowEnd; cursor += duration) {
+          for (const startsAt of zonedTimeCandidates(staffDate, timeFromMinute(cursor), window.timezone)) {
+            if (dateTimeInTimeZone(startsAt, query.timezone).slice(0, 10) !== query.date) continue;
+            const endsAt = addMinutes(startsAt, duration);
+            if (endsAt > windowEndsAt) continue;
+            const overlap = await prisma.appointment.findFirst({
+              where: {
+                tenantId,
+                staffUserId: window.staffUserId,
+                status: { in: [...bookableStatuses] },
+                deletedAt: null,
+                startsAt: { lt: endsAt },
+                endsAt: { gt: startsAt }
+              },
+              select: { id: true }
+            });
 
-        slots.push({
-          staffUserId: window.staffUserId,
-          staffName: window.staff.name,
-          startsAt: startsAt.toISOString(),
-          endsAt: endsAt.toISOString(),
-          available: !overlap
-        });
+            slots.push({
+              staffUserId: window.staffUserId,
+              staffName: window.staff.name,
+              startsAt: startsAt.toISOString(),
+              endsAt: endsAt.toISOString(),
+              available: !overlap
+            });
+          }
+        }
       }
     }
 
@@ -441,7 +454,8 @@ export class AppointmentService {
       date: query.date,
       timezone: query.timezone,
       durationMinutes: duration,
-      slots
+      slots: [...new Map(slots.map((slot) => [`${slot.staffUserId}:${slot.startsAt}`, slot])).values()]
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
     };
   }
 
@@ -488,8 +502,8 @@ export class AppointmentService {
     return { items: items.map(serializeAppointment), pagination: pagination.meta(total) };
   }
 
-  async createAppointment(tenantId: string, input: AppointmentInput, actor: Actor) {
-    return this.saveAppointment(tenantId, input, actor, undefined);
+  async createAppointment(tenantId: string, input: AppointmentInput, actor: Actor, idempotencyId?: string) {
+    return this.saveAppointment(tenantId, input, actor, undefined, idempotencyId);
   }
 
   async updateAppointment(tenantId: string, appointmentId: string, input: AppointmentUpdateInput, actor: Actor) {
@@ -513,54 +527,15 @@ export class AppointmentService {
   }
 
   async sendReminder(tenantId: string, appointmentId: string, input: AppointmentReminderInput, actor: Actor) {
-    const appointment = await prisma.appointment.findFirst({
-      where: { id: appointmentId, tenantId, deletedAt: null }
-    });
-
-    if (!appointment) {
-      throw notFound("Appointment not found");
-    }
-
-    const message =
-      input.message ??
-      `Reminder: ${appointment.title} is booked for ${appointment.startsAt.toISOString()}.`;
-
-    await prisma.$transaction([
-      prisma.appointment.update({
-        where: { id: appointmentId },
-        data: {
-          reminderScheduledAt: input.reminderScheduledAt ?? appointment.reminderScheduledAt ?? new Date(),
-          ...(input.channel === "INTERNAL" ? { reminderSentAt: new Date() } : {})
-        }
-      }),
-      prisma.appointmentTimelineEvent.create({
-        data: {
-          tenantId,
-          appointmentId,
-          actorUserId: actor.userId ?? null,
-          type: "REMINDER_SCHEDULED",
-          message: `Reminder scheduled via ${input.channel}`,
-          metadata: { channel: input.channel, message } as Prisma.InputJsonValue
-        }
-      })
-    ]);
-
-    return {
-      scheduled: true,
-      channel: input.channel,
-      message,
-      googleCalendar: {
-        status: "PLACEHOLDER",
-        message: "Google Calendar sync will be connected in a future integration phase."
-      }
-    };
+    return new AppointmentReminderService().schedule(tenantId, appointmentId, input, actor.userId);
   }
 
   private async saveAppointment(
     tenantId: string,
     input: AppointmentInput | AppointmentUpdateInput,
     actor: Actor,
-    existing: { id: string; startsAt: Date; endsAt: Date } | undefined
+    existing: { id: string; startsAt: Date; endsAt: Date; staffUserId?: string | null; updatedAt: Date; status: string } | undefined,
+    idempotencyId?: string
   ) {
     const service = await assertService(tenantId, input.serviceId);
     await assertCustomer(tenantId, input.customerId);
@@ -574,21 +549,34 @@ export class AppointmentService {
       throw badRequest("Appointment start time is required");
     }
 
-    const duration = service?.durationMinutes ?? 30;
-    const endsAt = input.endsAt ?? existing?.endsAt ?? addMinutes(startsAt, duration);
+    const duration = service?.durationMinutes ?? (existing ? (existing.endsAt.getTime() - existing.startsAt.getTime()) / 60_000 : 30);
+    const endsAt = input.endsAt ?? (input.startsAt || input.serviceId ? addMinutes(startsAt, duration) : existing?.endsAt) ?? addMinutes(startsAt, duration);
     if (endsAt <= startsAt) {
       throw badRequest("Appointment end time must be after start time");
     }
+    if (input.reminderScheduledAt && (input.reminderScheduledAt >= startsAt || input.reminderScheduledAt.getTime() < Date.now() - 60_000)) throw badRequest("Choose a future reminder time before the appointment.");
 
-    await assertNoOverlap({
-      tenantId,
-      startsAt,
-      endsAt,
-      ...(input.staffUserId !== undefined ? { staffUserId: input.staffUserId } : {}),
-      ...(existing?.id ? { excludeAppointmentId: existing.id } : {})
-    });
-
-    const appointmentId = await prisma.$transaction(async (tx) => {
+    const appointmentId = await billingTransaction(async (tx) => {
+      const staffUserId = input.staffUserId ?? existing?.staffUserId;
+      if (existing) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${existing.id}))`;
+        const current = await tx.appointment.findFirst({ where: { id: existing.id, tenantId, deletedAt: null } });
+        if (!current) throw notFound("Appointment not found");
+        if (current.status === "CANCELLED") throw conflict("Cancelled appointments cannot be reopened. Create a new booking.");
+        if (current.updatedAt.getTime() !== existing.updatedAt.getTime()) throw conflict("This appointment changed. Refresh before updating it.");
+      }
+      if (idempotencyId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${idempotencyId}))`;
+        const prior = await tx.appointment.findFirst({ where: { id: idempotencyId, tenantId, deletedAt: null }, select: { id: true } });
+        if (prior) return prior.id;
+        await assertSubscriptionAccess(tenantId, tx);
+        const customer = await tx.customer.findFirst({ where: { id: input.customerId ?? "", tenantId, deletedAt: null, status: "ACTIVE" }, select: { id: true } });
+        if (!customer) throw forbidden("Customer messaging is unavailable.");
+      }
+      if (staffUserId) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`staff:${staffUserId}`}))`;
+      if (bookableStatuses.includes((input.status ?? existing?.status ?? "SCHEDULED") as typeof bookableStatuses[number])) {
+        await assertNoOverlap({ tenantId, startsAt, endsAt, ...(staffUserId ? { staffUserId } : {}), ...(existing?.id ? { excludeAppointmentId: existing.id } : {}) }, tx);
+      }
       const data: Prisma.AppointmentUncheckedCreateInput | Prisma.AppointmentUncheckedUpdateInput = {
         ...(input.customerId !== undefined ? { customerId: input.customerId } : {}),
         ...(input.serviceId !== undefined ? { serviceId: input.serviceId } : {}),
@@ -598,6 +586,7 @@ export class AppointmentService {
         ...(input.description !== undefined ? { description: input.description } : {}),
         startsAt,
         endsAt,
+        ...(existing ? { reminderScheduledAt: null, reminderSentAt: null } : {}),
         ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
         ...(input.source !== undefined ? { source: input.source } : {}),
@@ -617,12 +606,13 @@ export class AppointmentService {
             data: {
               tenantId,
               title: "Appointment",
+              ...(idempotencyId ? { id: idempotencyId } : {}),
               timezone: "UTC",
               ...data
             } as Prisma.AppointmentUncheckedCreateInput
           });
 
-      await tx.appointmentTimelineEvent.create({
+      const event = await tx.appointmentTimelineEvent.create({
         data: {
           tenantId,
           appointmentId: appointment.id,
@@ -631,6 +621,14 @@ export class AppointmentService {
           message: existing ? "Appointment updated or rescheduled" : "Appointment booked"
         }
       });
+
+      await createWorkspaceAlerts(tx, { tenantId, eventId: event.id, kind: "BOOKING", assignedUserId: appointment.staffUserId,
+        title: existing ? "Appointment updated" : "New appointment", body: "Open Appointments to review the booking details.", metadata: { appointmentId: appointment.id } });
+
+      if (input.reminderScheduledAt) {
+        const previous = await tx.appointmentTimelineEvent.findFirst({ where: { tenantId, appointmentId: appointment.id, type: "REMINDER_SCHEDULED" }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+        await tx.appointmentTimelineEvent.create({ data: { tenantId, appointmentId: appointment.id, actorUserId: actor.userId ?? null, type: "REMINDER_SCHEDULED", createdAt: new Date(Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1)), message: "Team reminder scheduled", metadata: { channel: "INTERNAL", state: "SCHEDULED", startsAt: startsAt.toISOString(), scheduledAt: input.reminderScheduledAt.toISOString(), message: `Reminder: ${appointment.title} on ${dateTimeInTimeZone(startsAt, appointment.timezone).replace("T", " ")} (${appointment.timezone}).` } } });
+      }
 
       return appointment.id;
     });
@@ -652,15 +650,20 @@ export class AppointmentService {
       throw notFound("Appointment not found");
     }
 
-    await prisma.$transaction([
-      prisma.appointment.update({
+    await billingTransaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${appointmentId}))`;
+      const current = await tx.appointment.findFirst({ where: { id: appointmentId, tenantId, deletedAt: null } });
+      if (!current) throw notFound("Appointment not found");
+      if (current.status === "CANCELLED") return;
+      await tx.appointment.update({
         where: { id: appointmentId },
         data: {
           status: "CANCELLED",
-          cancellationReason: reason ?? "Cancelled"
+          cancellationReason: reason ?? "Cancelled",
+          reminderScheduledAt: null
         }
-      }),
-      prisma.appointmentTimelineEvent.create({
+      });
+      const event = await tx.appointmentTimelineEvent.create({
         data: {
           tenantId,
           appointmentId,
@@ -668,8 +671,10 @@ export class AppointmentService {
           type: "APPOINTMENT_CANCELLED",
           message: reason ?? "Appointment cancelled"
         }
-      })
-    ]);
+      });
+      await createWorkspaceAlerts(tx, { tenantId, eventId: event.id, kind: "BOOKING", assignedUserId: current.staffUserId,
+        title: "Appointment cancelled", body: "A booking was cancelled. Check Appointments for details.", metadata: { appointmentId } });
+    });
 
     return serializeAppointment(await appointmentWithRelations(appointmentId));
   }

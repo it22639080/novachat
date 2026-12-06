@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import {
@@ -32,6 +33,7 @@ import {
   Save,
   Send,
   Timer,
+  Trash2,
   UserPlus,
   Workflow
 } from "lucide-react";
@@ -39,6 +41,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitl
 import { useAuth } from "@/components/auth/auth-provider";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { ApiClientError, apiClient } from "@/lib/api-client";
+import type { ChatbotRuntimeState } from "@novachat/shared-types";
 
 type NodeKind =
   | "start"
@@ -64,6 +67,7 @@ type FlowNodeData = {
   buttons?: string[];
   items?: string[];
   fallbackMessage?: string;
+  productId?: string; quantity?: string; serviceId?: string; staffUserId?: string; timezone?: string; customerNameAnswerId?: string; notesAnswerId?: string; startsAtAnswerId?: string;
 };
 
 type ChatbotFlow = {
@@ -97,6 +101,7 @@ type TestResult = {
     handover: boolean;
     reason?: string;
     visitedNodeIds: string[];
+    state?: ChatbotRuntimeState | null;
   };
 };
 
@@ -111,7 +116,7 @@ const nodeCatalog: Array<{ type: NodeKind; label: string; icon: React.ComponentT
   { type: "product_selection", label: "Product select", icon: Package },
   { type: "create_order", label: "Create order", icon: Package },
   { type: "appointment_booking", label: "Appointment", icon: Timer },
-  { type: "api_webhook", label: "API webhook", icon: GitBranch },
+  { type: "api_webhook", label: "Webhook (unsupported)", icon: GitBranch },
   { type: "human_handover", label: "Handover", icon: Hand },
   { type: "delay", label: "Delay", icon: Timer },
   { type: "end", label: "End", icon: CheckCircle2 }
@@ -235,7 +240,16 @@ function errorText(error: unknown) {
 
 export default function ChatbotBuilderPage() {
   const { activeTenant } = useAuth();
+  return <TenantChatbotBuilder key={activeTenant?.id ?? "no-tenant"} />;
+}
+
+function TenantChatbotBuilder() {
+  const { activeTenant, user, hasPermission } = useAuth();
   const tenantId = activeTenant?.id;
+  const canManageAi = Boolean(user?.isSuperAdmin || (activeTenant?.role !== "VIEWER" && hasPermission("ai.manage")));
+  const [products, setProducts] = React.useState<Array<{ id: string; name: string }>>([]);
+  const [services, setServices] = React.useState<Array<{ id: string; name: string }>>([]);
+  const [staff, setStaff] = React.useState<Array<{ id: string; name: string | null; email: string }>>([]);
   const [chatbots, setChatbots] = React.useState<Chatbot[]>([]);
   const [activeChatbotId, setActiveChatbotId] = React.useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<FlowNodeData>>(defaultNodes);
@@ -247,10 +261,35 @@ export default function ChatbotBuilderPage() {
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<Chatbot | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const deleteDialog = React.useRef<HTMLDialogElement>(null);
+  const selectedChatbotId = React.useRef<string | null>(null);
+  const pendingLoad = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    if (deleteTarget) deleteDialog.current?.showModal();
+    else deleteDialog.current?.close();
+  }, [deleteTarget]);
+
+  const switchChatbot = React.useCallback((chatbot: Chatbot | null) => {
+    selectedChatbotId.current = chatbot?.id ?? null;
+    setActiveChatbotId(chatbot?.id ?? null);
+    const graph = chatbot?.latestFlow?.graph;
+    setNodes(graph?.nodes ?? defaultNodes);
+    setEdges(graph?.edges ?? defaultEdges);
+    setFlowName(chatbot?.latestFlow?.name ?? "Main support flow");
+    setSelectedNodeId(null);
+    setTestResult(null);
+  }, [setEdges, setNodes]);
 
   const activeChatbot = chatbots.find((chatbot) => chatbot.id === activeChatbotId) ?? null;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
   const errors = validationErrors(nodes, edges);
+
+  React.useEffect(() => {
+    setTestResult(null);
+  }, [tenantId, activeChatbotId, activeChatbot?.activeFlow?.id, activeChatbot?.latestFlow?.id]);
 
   const loadChatbots = React.useCallback(async () => {
     if (!tenantId) {
@@ -259,42 +298,58 @@ export default function ChatbotBuilderPage() {
       return;
     }
 
+    pendingLoad.current?.abort();
+    const controller = new AbortController();
+    pendingLoad.current = controller;
     setLoading(true);
     try {
-      const result = await apiClient.get<Paginated<Chatbot>>("/chatbots?page=1&pageSize=25&sortBy=updatedAt&sortOrder=desc", {
-        tenantId
+      const result = await apiClient.get<Paginated<Chatbot>>("/chatbots?page=1&pageSize=100&sortBy=updatedAt&sortDirection=desc", {
+        tenantId, signal: controller.signal
       });
+      const choices = await Promise.allSettled([
+        apiClient.get<Paginated<{ id: string; name: string }>>("/products?page=1&pageSize=100&status=ACTIVE", { tenantId, signal: controller.signal }),
+        apiClient.get<Paginated<{ id: string; name: string }>>("/services?page=1&pageSize=100&isActive=true", { tenantId, signal: controller.signal }),
+        apiClient.get<Array<{ id: string; name: string | null; email: string }>>("/inbox/assignees", { tenantId, signal: controller.signal })
+      ]);
+      if (controller.signal.aborted) return;
       setChatbots(result.items);
-      const first = result.items[0] ?? null;
-      setActiveChatbotId((current) => current ?? (first ? first.id : null));
-      if (first?.latestFlow?.graph) {
-        setNodes(first.latestFlow.graph.nodes);
-        setEdges(first.latestFlow.graph.edges);
-        setFlowName(first.latestFlow.name);
-      }
+      setProducts(choices[0].status === "fulfilled" ? choices[0].value.items : []);
+      setServices(choices[1].status === "fulfilled" ? choices[1].value.items : []);
+      setStaff(choices[2].status === "fulfilled" ? choices[2].value : []);
+      switchChatbot(result.items.find((chatbot) => chatbot.id === selectedChatbotId.current) ?? result.items[0] ?? null);
       setNotice(null);
     } catch (error) {
-      setNotice(errorText(error));
+      if (!controller.signal.aborted) setNotice(errorText(error));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [setEdges, setNodes, tenantId]);
+  }, [switchChatbot, tenantId]);
 
   React.useEffect(() => {
     void loadChatbots();
+    return () => pendingLoad.current?.abort();
   }, [loadChatbots]);
 
-  function switchChatbot(chatbot: Chatbot) {
-    setActiveChatbotId(chatbot.id);
-    const graph = chatbot.latestFlow?.graph;
-    setNodes(graph?.nodes ?? defaultNodes);
-    setEdges(graph?.edges ?? defaultEdges);
-    setFlowName(chatbot.latestFlow?.name ?? "Main support flow");
-    setSelectedNodeId(null);
-    setTestResult(null);
+  async function deleteChatbot() {
+    if (!tenantId || !deleteTarget || !canManageAi || saving) return;
+    setSaving(true);
+    setDeleteError(null);
+    try {
+      await apiClient.delete(`/chatbots/${deleteTarget.id}`, { tenantId });
+      const remaining = chatbots.filter((chatbot) => chatbot.id !== deleteTarget.id);
+      setChatbots(remaining);
+      switchChatbot(remaining[0] ?? null);
+      setNotice(`${deleteTarget.name} deleted. Its published flows are no longer active.`);
+      setDeleteTarget(null);
+    } catch (error) {
+      setDeleteError(errorText(error));
+    } finally {
+      setSaving(false);
+    }
   }
 
   function addNode(type: NodeKind) {
+    if (!canManageAi || saving) return;
     const id = `${type}-${crypto.randomUUID().slice(0, 8)}`;
     setNodes((current) => [
       ...current,
@@ -308,7 +363,7 @@ export default function ChatbotBuilderPage() {
   }
 
   function updateSelectedNode(key: keyof FlowNodeData, value: string) {
-    if (!selectedNode) return;
+    if (!selectedNode || !canManageAi || saving) return;
     const parsedValue = key === "buttons" || key === "items" ? value.split("\n").map((item) => item.trim()).filter(Boolean) : value;
     setNodes((current) =>
       current.map((node) =>
@@ -326,7 +381,7 @@ export default function ChatbotBuilderPage() {
   }
 
   async function createChatbot() {
-    if (!tenantId) return;
+    if (!tenantId || !canManageAi || loading || saving) return;
     setSaving(true);
     try {
       const chatbot = await apiClient.post<Chatbot>(
@@ -352,7 +407,7 @@ export default function ChatbotBuilderPage() {
   }
 
   async function saveFlow() {
-    if (!tenantId || !activeChatbot) return;
+    if (!tenantId || !activeChatbot || !canManageAi || loading || saving) return;
     if (errors.length) {
       setNotice(errors[0] ?? "Fix validation issues before saving.");
       return;
@@ -380,7 +435,7 @@ export default function ChatbotBuilderPage() {
   }
 
   async function publishFlow() {
-    if (!tenantId || !activeChatbot) return;
+    if (!tenantId || !activeChatbot || !canManageAi || loading || saving) return;
     setSaving(true);
     try {
       const result = await apiClient.post<{ chatbot: Chatbot; activeFlow: ChatbotFlow }>(
@@ -398,7 +453,7 @@ export default function ChatbotBuilderPage() {
   }
 
   async function testFlow() {
-    if (!tenantId || !activeChatbot) return;
+    if (!tenantId || !activeChatbot || !canManageAi || loading || saving) return;
     setSaving(true);
     try {
       const result = await apiClient.post<TestResult>(
@@ -406,7 +461,8 @@ export default function ChatbotBuilderPage() {
         {
           message: testMessage,
           customerName: "Fake Customer",
-          customerPhone: "+15550000001"
+          customerPhone: "+15550000001",
+          state: testResult?.state ?? null
         },
         { tenantId }
       );
@@ -420,8 +476,8 @@ export default function ChatbotBuilderPage() {
   }
 
   const onConnect = React.useCallback(
-    (connection: Connection) => setEdges((current) => addEdge({ ...connection, animated: true }, current)),
-    [setEdges]
+    (connection: Connection) => { if (canManageAi && !saving) setEdges((current) => addEdge({ ...connection, animated: true }, current)); },
+    [canManageAi, saving, setEdges]
   );
 
   return (
@@ -429,7 +485,7 @@ export default function ChatbotBuilderPage() {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <Badge variant="neutral" className="mb-3">No-code automation</Badge>
-          <h1 className="text-3xl font-semibold tracking-tight">Chatbot Builder</h1>
+          <PageTitle className="text-3xl font-semibold tracking-tight">Chatbot Builder</PageTitle>
           <p className="mt-2 max-w-3xl text-muted-foreground">
             Build tenant-specific conversation flows, publish versions, and test the customer path before AI fallback.
           </p>
@@ -438,19 +494,34 @@ export default function ChatbotBuilderPage() {
           <Button variant="outline" onClick={() => void loadChatbots()} disabled={loading || saving}>
             <RefreshCw className="h-4 w-4" /> Refresh
           </Button>
-          <Button variant="outline" onClick={() => void saveFlow()} disabled={!activeChatbot || saving}>
+          <Button variant="outline" onClick={() => void saveFlow()} disabled={!activeChatbot || loading || saving || !canManageAi}>
             <Save className="h-4 w-4" /> Save draft
           </Button>
-          <Button onClick={() => void publishFlow()} disabled={!activeChatbot?.latestFlow || saving}>
+          <Button onClick={() => void publishFlow()} disabled={!activeChatbot?.latestFlow || loading || saving || !canManageAi}>
             <Rocket className="h-4 w-4" /> Publish
           </Button>
+          {canManageAi ? <Button variant="outline" className="text-destructive" disabled={!activeChatbot || loading || saving} onClick={() => { setDeleteError(null); setDeleteTarget(activeChatbot); }}>
+            <Trash2 className="h-4 w-4" /> Delete chatbot
+          </Button> : null}
         </div>
       </motion.div>
 
       {notice ? <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">{notice}</div> : null}
 
+      <dialog ref={deleteDialog} aria-labelledby="delete-chatbot-title" aria-describedby="delete-chatbot-description" className="m-auto w-full max-w-md rounded-lg border bg-card p-6 text-foreground shadow-panel backdrop:bg-black/60"
+        onCancel={(event) => { if (saving) event.preventDefault(); else setDeleteTarget(null); }}>
+        <h2 id="delete-chatbot-title" className="text-lg font-semibold">Delete {deleteTarget?.name}?</h2>
+        <p id="delete-chatbot-description" className="mt-3 text-sm text-muted-foreground">This removes the chatbot and disables its published flows. Conversation history and knowledge documents are kept. This cannot be undone from the builder.</p>
+        {deleteError ? <p role="alert" className="mt-3 text-sm text-destructive">{deleteError}</p> : null}
+        <div className="mt-5 flex justify-end gap-2">
+          <Button autoFocus variant="outline" disabled={saving} onClick={() => setDeleteTarget(null)}>Cancel</Button>
+          <Button className="bg-destructive text-destructive-foreground hover:bg-destructive/90" disabled={saving} onClick={() => void deleteChatbot()}>{saving ? "Deleting..." : "Delete chatbot"}</Button>
+        </div>
+      </dialog>
+      {!canManageAi ? <p className="text-sm text-muted-foreground">Read-only access. AI management permission is required to create, save, publish, test, or delete chatbots.</p> : null}
+
       {loading ? (
-        <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)_340px]">
+        <div className="grid gap-5 2xl:grid-cols-[250px_minmax(0,1fr)_300px]">
           <Skeleton className="h-[680px]" />
           <Skeleton className="h-[680px]" />
           <Skeleton className="h-[680px]" />
@@ -464,12 +535,12 @@ export default function ChatbotBuilderPage() {
           <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
             Create a tenant chatbot, then design and publish its first flow.
           </p>
-          <Button className="mt-5" onClick={() => void createChatbot()} disabled={saving}>
+          <Button className="mt-5" onClick={() => void createChatbot()} disabled={saving || !canManageAi}>
             <Plus className="h-4 w-4" /> Create chatbot
           </Button>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)_360px]">
+        <div className="grid gap-5 2xl:grid-cols-[250px_minmax(0,1fr)_300px]">
           <div className="space-y-4">
             <Card>
               <CardHeader>
@@ -481,6 +552,7 @@ export default function ChatbotBuilderPage() {
                   <button
                     key={chatbot.id}
                     type="button"
+                    disabled={saving}
                     onClick={() => switchChatbot(chatbot)}
                     className={`w-full rounded-lg border p-3 text-left transition hover:bg-muted ${chatbot.id === activeChatbot.id ? "border-primary bg-primary/5" : ""}`}
                   >
@@ -493,7 +565,7 @@ export default function ChatbotBuilderPage() {
                     </p>
                   </button>
                 ))}
-                <Button variant="outline" className="w-full" onClick={() => void createChatbot()} disabled={saving}>
+                <Button variant="outline" className="w-full" onClick={() => void createChatbot()} disabled={saving || !canManageAi}>
                   <Plus className="h-4 w-4" /> New chatbot
                 </Button>
               </CardContent>
@@ -506,7 +578,7 @@ export default function ChatbotBuilderPage() {
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-2">
                 {nodeCatalog.map((item) => (
-                  <Button key={item.type} variant="outline" className="justify-start" onClick={() => addNode(item.type)}>
+                  <Button key={item.type} variant="outline" className="justify-start" title={item.type === "api_webhook" ? "Not supported in this release. Use human handover." : undefined} disabled={!canManageAi || saving || item.type === "api_webhook"} onClick={() => addNode(item.type)}>
                     <item.icon className="h-4 w-4" /> {item.label}
                   </Button>
                 ))}
@@ -528,6 +600,7 @@ export default function ChatbotBuilderPage() {
                   onChange={(event) => setFlowName(event.target.value)}
                   className="h-9 rounded-md border bg-background px-3 text-sm"
                   aria-label="Flow name"
+                  disabled={!canManageAi || saving}
                 />
               </div>
             </CardHeader>
@@ -541,6 +614,9 @@ export default function ChatbotBuilderPage() {
                   onEdgesChange={onEdgesChange}
                   onConnect={onConnect}
                   onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+                  nodesDraggable={canManageAi && !saving}
+                  nodesConnectable={canManageAi && !saving}
+                  deleteKeyCode={canManageAi && !saving ? "Backspace" : null}
                   fitView
                 >
                   <Background />
@@ -580,6 +656,7 @@ export default function ChatbotBuilderPage() {
                     ) : null}
                     {selectedNode.type === "api_webhook" ? (
                       <label className="block text-sm font-medium">
+                        <span role="alert" className="text-amber-500">Unsupported: this node makes no external request. Replace it before publishing.</span>
                         Fallback message
                         <textarea
                           value={selectedNode.data.fallbackMessage ?? ""}
@@ -608,6 +685,18 @@ export default function ChatbotBuilderPage() {
                         />
                       </label>
                     ) : null}
+                    {selectedNode.type === "create_order" || selectedNode.type === "appointment_booking" ? <div className="space-y-3 rounded-md border p-3">
+                      <p className="text-xs text-muted-foreground">Live conversations ask for confirmation before saving. Playground runs are previews.</p>
+                      {selectedNode.type === "create_order" ? <>
+                        <label className="block text-sm">Product<select className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={selectedNode.data.productId ?? ""} onChange={event => updateSelectedNode("productId", event.target.value)}><option value="">Choose a product</option>{products.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                        <label className="block text-sm">Quantity<input type="number" min={1} max={999} className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={selectedNode.data.quantity ?? "1"} onChange={event => updateSelectedNode("quantity", event.target.value)} /></label>
+                      </> : <>
+                        <label className="block text-sm">Service<select className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={selectedNode.data.serviceId ?? ""} onChange={event => updateSelectedNode("serviceId", event.target.value)}><option value="">Choose a service</option>{services.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                        <label className="block text-sm">Staff<select className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={selectedNode.data.staffUserId ?? ""} onChange={event => updateSelectedNode("staffUserId", event.target.value)}><option value="">Choose staff</option>{staff.map(item => <option key={item.id} value={item.id}>{item.name ?? item.email}</option>)}</select></label>
+                        <label className="block text-sm">Timezone<input placeholder="Workspace timezone" className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={selectedNode.data.timezone ?? ""} onChange={event => updateSelectedNode("timezone", event.target.value)} /></label>
+                      </>}
+                      {(["customerNameAnswerId", "notesAnswerId", ...(selectedNode.type === "appointment_booking" ? ["startsAtAnswerId"] : [])] as Array<keyof FlowNodeData>).map(field => <label key={field} className="block text-sm">{field === "customerNameAnswerId" ? "Name from previous answer" : field === "notesAnswerId" ? "Business/details from previous answer" : "Date/time from previous answer"}<select className="mt-1 h-10 w-full rounded-md border bg-background px-2" value={String(selectedNode.data[field] ?? "")} onChange={event => updateSelectedNode(field, event.target.value)}><option value="">Ask when needed / use customer profile</option>{nodes.filter(node => ["question", "collect_info"].includes(node.type ?? "")).map(node => <option key={node.id} value={node.id}>{node.data.label}</option>)}</select></label>)}
+                    </div> : null}
                     {selectedNode.type === "buttons" ? (
                       <label className="block text-sm font-medium">
                         Buttons
@@ -662,9 +751,14 @@ export default function ChatbotBuilderPage() {
                   onChange={(event) => setTestMessage(event.target.value)}
                   className="min-h-20 w-full rounded-md border bg-background px-3 py-2 text-sm"
                 />
-                <Button className="w-full" onClick={() => void testFlow()} disabled={!activeChatbot.latestFlow || saving}>
-                  <Send className="h-4 w-4" /> Test flow
+                <Button className="w-full" onClick={() => void testFlow()} disabled={!activeChatbot.latestFlow || saving || !canManageAi}>
+                  <Send className="h-4 w-4" /> {testResult?.state ? "Send reply" : "Test flow"}
                 </Button>
+                {testResult ? (
+                  <Button type="button" variant="outline" className="w-full" disabled={saving} onClick={() => setTestResult(null)}>
+                    <RefreshCw className="h-4 w-4" /> Restart test
+                  </Button>
+                ) : null}
                 <div className="rounded-2xl border bg-muted/30 p-3">
                   <div className="ml-auto max-w-[85%] rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground">
                     {testMessage}

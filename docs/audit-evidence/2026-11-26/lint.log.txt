@@ -1,0 +1,13 @@
+Scope: 7 of 8 workspace projects
+packages/ui lint$ tsc -p tsconfig.json --noEmit
+packages/shared-types lint$ tsc -p tsconfig.json --noEmit
+packages/database lint$ tsc -p tsconfig.json --noEmit
+packages/ui lint: Done
+packages/database lint: Done
+packages/shared-types lint: Done
+apps/super-admin lint$ eslint .
+apps/api lint$ tsc -p tsconfig.json --noEmit
+apps/dashboard lint$ eslint .
+apps/super-admin lint: Done
+apps/dashboard lint: Done
+apps/api lint: Done

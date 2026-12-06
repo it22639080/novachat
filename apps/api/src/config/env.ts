@@ -32,6 +32,17 @@ const envSchema = z.object({
   JWT_ACCESS_EXPIRES_IN_SECONDS: z.coerce.number().int().min(60).default(900),
   REFRESH_TOKEN_EXPIRES_IN_DAYS: z.coerce.number().int().min(1).default(30),
   PASSWORD_RESET_EXPIRES_IN_MINUTES: z.coerce.number().int().min(5).default(30),
+  PUBLIC_DASHBOARD_URL: z.string().url().default("http://localhost:3000"),
+  WEB_PUSH_PUBLIC_KEY: optionalNonEmptyString,
+  WEB_PUSH_PRIVATE_KEY: optionalNonEmptyString,
+  WEB_PUSH_SUBJECT: optionalNonEmptyString,
+  SMTP_HOST: optionalNonEmptyString,
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: booleanEnv.default(false),
+  SMTP_REQUIRE_TLS: booleanEnv.default(true),
+  SMTP_USER: optionalNonEmptyString,
+  SMTP_PASS: optionalNonEmptyString,
+  EMAIL_FROM: z.preprocess(value => value === "" ? undefined : value, z.string().email().optional()),
   COOKIE_SECURE: booleanEnv.default(false),
   CORS_ORIGIN: z.string().min(1).default("http://localhost:3000"),
   REQUEST_JSON_LIMIT: z.string().min(2).default("15mb"),
@@ -52,6 +63,7 @@ const envSchema = z.object({
   ),
   ENABLE_EXPERIMENTAL_WHATSAPP_WEB: booleanEnv.default(false),
   WHATSAPP_WEB_MAX_SESSIONS_PER_INSTANCE: z.coerce.number().int().min(1).max(50).default(5),
+  // Quick retries before continuing at five-minute intervals through longer outages.
   WHATSAPP_WEB_MAX_RECONNECT_ATTEMPTS: z.coerce.number().int().min(0).max(20).default(5),
   WHATSAPP_WEB_QR_TTL_SECONDS: z.coerce.number().int().min(15).max(300).default(60),
   WHATSAPP_WEB_MESSAGE_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(60).default(10),
@@ -72,6 +84,19 @@ const envSchema = z.object({
   OPENAI_EMBEDDING_MODEL: z.string().min(2).default("text-embedding-3-small"),
   GEMINI_API_KEY: optionalNonEmptyString
 }).superRefine((value, context) => {
+  const pushKeys = [value.WEB_PUSH_PUBLIC_KEY, value.WEB_PUSH_PRIVATE_KEY, value.WEB_PUSH_SUBJECT];
+  if (pushKeys.some(Boolean) && !pushKeys.every(Boolean)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["WEB_PUSH_PUBLIC_KEY"], message: "Configure all three WEB_PUSH settings, or leave all empty." });
+  }
+  if (value.WEB_PUSH_SUBJECT && !/^(mailto:[^\s@]+@[^\s@]+\.[^\s@]+|https:\/\/[^\s]+)$/.test(value.WEB_PUSH_SUBJECT)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["WEB_PUSH_SUBJECT"], message: "Use a contact mailto: address or an HTTPS URL for Web Push." });
+  }
+  if (Boolean(value.SMTP_USER) !== Boolean(value.SMTP_PASS)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_USER"], message: "Set both SMTP_USER and SMTP_PASS, or neither for a trusted relay." });
+  }
+  if (value.NODE_ENV === "production" && value.SMTP_HOST && (!value.PUBLIC_DASHBOARD_URL.startsWith("https://") || (!value.SMTP_SECURE && !value.SMTP_REQUIRE_TLS))) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_HOST"], message: "Production email requires an HTTPS dashboard URL and encrypted SMTP." });
+  }
   if (value.ENABLE_EXPERIMENTAL_WHATSAPP_WEB && !value.WHATSAPP_SESSION_ENCRYPTION_KEY) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

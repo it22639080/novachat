@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, prisma } from "@novachat/database";
+import { createWorkspaceAlerts } from "./workspace-alerts.js";
 import { notFound } from "../../shared/errors/app-error.js";
 import { publishTenantEvent } from "../../infrastructure/realtime/realtime.js";
 
@@ -139,10 +140,7 @@ export class MessageProcessingService {
       },
       update: {
         ...(input.name ? { name: input.name } : {}),
-        whatsappWaId: `simulator:${phone}`,
-        customFields: {
-          source: "simulator"
-        }
+        // Preserve the existing customer's CRM fields, consent and real WhatsApp identity.
       },
       create: {
         tenantId: input.tenantId,
@@ -181,10 +179,7 @@ export class MessageProcessingService {
         },
         update: {
           ...(input.name ? { name: input.name } : {}),
-          whatsappWaId: input.whatsappWaId ?? `${input.source}:${phone}`,
-          customFields: {
-            source: input.source
-          }
+          ...(input.whatsappWaId ? { whatsappWaId: input.whatsappWaId } : {})
         },
         create: {
           tenantId: input.tenantId,
@@ -201,6 +196,7 @@ export class MessageProcessingService {
         where: {
           tenantId: input.tenantId,
           customerId: customer.id,
+          whatsappAccountId: whatsAppAccount.id,
           status: { in: ["OPEN", "PENDING"] },
           deletedAt: null
         },
@@ -256,6 +252,9 @@ export class MessageProcessingService {
           status: "OPEN"
         }
       });
+
+      await createWorkspaceAlerts(tx, { tenantId: input.tenantId, eventId: message.id, kind: "MESSAGE", assignedUserId: conversation.assignedUserId,
+        title: "New customer message", body: "A customer message is waiting in your Inbox.", metadata: { conversationId: conversation.id, messageId: message.id, source: input.source } });
 
       return {
         customer,

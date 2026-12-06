@@ -18,6 +18,7 @@ import {
   requestIntegrityGuard
 } from "./presentation/middleware/security.js";
 import { apiRouter } from "./presentation/routes/index.js";
+import { signedWhatsAppWebhookBody, whatsAppWebhookPaths } from "./presentation/middleware/whatsapp-webhook-signature.js";
 
 const require = createRequire(import.meta.url);
 const pinoHttp = require("pino-http") as (options: PinoHttpOptions) => RequestHandler;
@@ -58,6 +59,7 @@ export function createApp() {
   );
   app.use(compression());
   app.use(cookieParser());
+  app.post(whatsAppWebhookPaths, signedWhatsAppWebhookBody);
   app.use(express.json({ limit: env.REQUEST_JSON_LIMIT, strict: true }));
   app.use(express.urlencoded({ extended: false, limit: "256kb" }));
   app.use(requestIntegrityGuard);

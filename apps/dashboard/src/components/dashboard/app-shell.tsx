@@ -1,116 +1,167 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
+import { MotionConfig } from "framer-motion";
 import {
+  ArrowUpRight,
   Bell,
-  CheckCircle2,
   ChevronDown,
-  Command,
+  ChevronRight,
+  CircleHelp,
   LogOut,
+  LoaderCircle,
   Menu,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Settings,
-  Sun,
+  Sparkles,
   X
 } from "lucide-react";
-import { useTheme } from "next-themes";
-import { Badge, Button, cn } from "@novachat/ui";
+import { Button, cn } from "@novachat/ui";
 import { useAuth } from "@/components/auth/auth-provider";
-import { SearchInput } from "./search-input";
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { navigationItems } from "./navigation";
+import { WorkspaceNotifications } from "./workspace-notifications";
+import { WorkspaceDialog } from "./workspace-dialog";
+import { CommandSearch } from "./command-search";
 
-const visibleNavigationItems = navigationItems.filter((item) => !("hidden" in item && item.hidden));
+const groups = [
+  { title: "Workspace", paths: ["/dashboard", "/inbox", "/customers", "/leads", "/notifications"] },
+  {
+    title: "Intelligence",
+    paths: [
+      "/ai-assistant",
+      "/ai-agents",
+      "/knowledge-base",
+      "/chatbot-builder",
+      "/simulator",
+      "/campaigns"
+    ]
+  },
+  {
+    title: "Business",
+    paths: ["/products", "/orders", "/appointments", "/business", "/analytics", "/business-reports"]
+  },
+  { title: "Manage", paths: ["/team", "/billing", "/usage", "/settings"] }
+];
 
-function getBreadcrumbs(pathname: string) {
-  const item = navigationItems.find((navItem) => navItem.href === pathname);
-
-  return ["Workspace", item?.title ?? "Overview"];
+function NavigationPending() {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return (
+    <span className="nova-nav-pending" role="status">
+      <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+      <span className="sr-only">Opening page…</span>
+    </span>
+  );
 }
 
 function SidebarContent({
   collapsed,
-  onNavigate
+  onNavigate = () => undefined
 }: {
   collapsed: boolean;
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
   const { activeTenant } = useAuth();
-
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex h-16 items-center gap-3 border-b px-4">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-foreground text-background">
-          <Command className="h-4 w-4" aria-hidden="true" />
-        </div>
+    <div className="nova-sidebar-content">
+      <Link
+        href="/dashboard"
+        onClick={onNavigate}
+        className="nova-sidebar-brand"
+        aria-label="NovaChat overview"
+      >
+        <BrandMark />
         {!collapsed ? (
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">NovaChat AI</p>
-            <p className="truncate text-xs text-muted-foreground">Business console</p>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="px-3 py-4">
-        <Link
-          href="/select-tenant"
-          {...(onNavigate ? { onClick: onNavigate } : {})}
-          className={cn(
-            "flex w-full items-center justify-between rounded-lg border bg-background px-3 py-2 text-left text-sm transition-colors hover:bg-accent",
-            collapsed && "justify-center px-2"
-          )}
-        >
-          <span className={cn("min-w-0", collapsed && "sr-only")}>
-            <span className="block truncate font-medium">{activeTenant?.name ?? "Select tenant"}</span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {activeTenant ? `${activeTenant.role} / ${activeTenant.plan ?? "free"}` : "No workspace active"}
-            </span>
+          <span>
+            novachat<span className="nova-wordmark-dot">.</span>
+            <small>YOUR BUSINESS OS</small>
           </span>
-          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        </Link>
-      </div>
-
-      <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-4" aria-label="Primary">
-        {visibleNavigationItems.map((item) => {
-          const active = pathname === item.href;
-          const Icon = item.icon;
-
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              {...(onNavigate ? { onClick: onNavigate } : {})}
-              title={collapsed ? item.title : undefined}
-              className={cn(
-                "flex h-10 items-center gap-3 rounded-lg px-3 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                active && "bg-accent text-foreground shadow-sm",
-                collapsed && "justify-center px-2"
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {!collapsed ? <span className="truncate">{item.title}</span> : null}
-            </Link>
-          );
-        })}
+        ) : null}
+      </Link>
+      <Link
+        href="/select-tenant"
+        onClick={onNavigate}
+        className={cn("nova-workspace-switch", collapsed && "is-collapsed")}
+        title="Switch workspace"
+      >
+        <span className="nova-workspace-avatar">
+          {activeTenant?.name?.charAt(0).toUpperCase() ?? "N"}
+        </span>
+        {!collapsed ? (
+          <>
+            <span className="min-w-0 flex-1">
+              <strong>{activeTenant?.name ?? "Choose workspace"}</strong>
+              <small>
+                {activeTenant?.role.toLowerCase() ?? "Workspace"} · {activeTenant?.plan ?? "free"}
+              </small>
+            </span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </>
+        ) : null}
+      </Link>
+      <nav className="nova-sidebar-nav" aria-label="Primary navigation">
+        {groups.map((group) => (
+          <div className="nova-nav-group" key={group.title}>
+            <p className={collapsed ? "sr-only" : "nova-nav-label"}>{group.title}</p>
+            {group.paths.map((path) => {
+              const item = navigationItems.find((item) => item.href === path)!;
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onNavigate}
+                  title={collapsed ? item.title : undefined}
+                  aria-label={item.title}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "nova-nav-link",
+                    active && "is-active",
+                    collapsed && "is-collapsed"
+                  )}
+                >
+                  <item.icon size={18} strokeWidth={1.7} aria-hidden="true" />
+                  {!collapsed ? (
+                    <>
+                      <span>{item.title}</span>
+                      {item.href === "/ai-assistant" ? (
+                        <span className="nova-ai-tag">AI</span>
+                      ) : active ? (
+                        <span className="nova-active-dot" />
+                      ) : null}
+                    </>
+                  ) : null}
+                  <NavigationPending />
+                </Link>
+              );
+            })}
+          </div>
+        ))}
       </nav>
-
       {!collapsed ? (
-        <div className="border-t p-3">
-          <div className="rounded-lg border bg-background p-3">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-300" />
-              <p className="text-xs font-medium">Setup progress</p>
-            </div>
-            <div className="mt-3 h-2 rounded-full bg-muted">
-              <div className="h-2 w-2/3 rounded-full bg-emerald-500" />
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">WhatsApp channel pending</p>
+        <div className="nova-sidebar-bottom">
+          <Link href="/settings" onClick={onNavigate} className="nova-connect-card">
+            <span className="nova-connect-icon">
+              <Sparkles size={18} />
+            </span>
+            <span>
+              <strong>Make it your own</strong>
+              <small>Connect & configure</small>
+            </span>
+            <ArrowUpRight size={16} />
+          </Link>
+          <div className="nova-sidebar-footnote">
+            <span>NovaChat AI</span>
+            <span>
+              Made for possibility <span>✦</span>
+            </span>
           </div>
         </div>
       ) : null}
@@ -120,206 +171,250 @@ function SidebarContent({
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { theme, setTheme } = useTheme();
-  const { user, logout } = useAuth();
+  const { user, logout, activeTenant } = useAuth();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [notificationsOpen, setNotificationsOpen] = React.useState(false);
-  const isDark = theme === "dark";
-  const breadcrumbs = getBreadcrumbs(pathname);
-  const userInitial = user?.name?.slice(0, 1) ?? user?.email?.slice(0, 1) ?? "U";
-
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [logoutError, setLogoutError] = React.useState("");
+  const [signingOut, setSigningOut] = React.useState(false);
+  const profileRef = React.useRef<HTMLDivElement>(null);
+  const profileButton = React.useRef<HTMLButtonElement>(null);
+  const page = navigationItems.find((item) => item.href === pathname);
+  const userInitial = (user?.name ?? user?.email ?? "U").charAt(0).toUpperCase();
+  React.useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem("novachat:sidebar-collapsed") === "true");
+    } catch {
+      /* Storage can be disabled. */
+    }
+  }, []);
+  React.useEffect(() => {
+    setProfileOpen(false);
+    setMobileOpen(false);
+    setNotificationsOpen(false);
+    setSearchOpen(false);
+  }, [pathname, activeTenant?.id]);
+  React.useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen((value) => !value);
+      }
+      if (event.key === "Escape" && profileOpen) {
+        setProfileOpen(false);
+        profileButton.current?.focus();
+      }
+    }
+    function outside(event: PointerEvent) {
+      if (!profileRef.current?.contains(event.target as Node)) setProfileOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [profileOpen]);
+  function toggleSidebar() {
+    setCollapsed((value) => {
+      try {
+        localStorage.setItem("novachat:sidebar-collapsed", String(!value));
+      } catch {
+        /* Optional preference. */
+      }
+      return !value;
+    });
+  }
   return (
-    <div className="min-h-screen bg-background">
-      <aside
-        className={cn(
-          "fixed inset-y-0 left-0 z-30 hidden border-r bg-card/90 backdrop-blur-xl transition-[width] duration-300 lg:block",
-          collapsed ? "w-20" : "w-72"
-        )}
-      >
-        <SidebarContent collapsed={collapsed} />
-      </aside>
-
-      <AnimatePresence>
-        {mobileOpen ? (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-40 bg-background/70 backdrop-blur-sm lg:hidden"
-              onClick={() => setMobileOpen(false)}
-            />
-            <motion.aside
-              initial={{ x: -320 }}
-              animate={{ x: 0 }}
-              exit={{ x: -320 }}
-              transition={{ type: "spring", damping: 28, stiffness: 260 }}
-              className="fixed inset-y-0 left-0 z-50 w-80 border-r bg-card shadow-panel lg:hidden"
-            >
-              <button
-                type="button"
-                className="absolute right-3 top-3 rounded-lg p-2 text-muted-foreground hover:bg-accent hover:text-foreground"
-                aria-label="Close navigation"
-                onClick={() => setMobileOpen(false)}
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <SidebarContent collapsed={false} onNavigate={() => setMobileOpen(false)} />
-            </motion.aside>
-          </>
-        ) : null}
-      </AnimatePresence>
-
-      <div className={cn("transition-[padding] duration-300 lg:pl-72", collapsed && "lg:pl-20")}>
-        <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur-xl">
-          <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+    <MotionConfig reducedMotion="user">
+      <div className={cn("nova-ui nova-workspace", collapsed && "nova-workspace-collapsed")}>
+        <a className="nova-skip-link" href="#main-content">
+          Skip to page content
+        </a>
+        <aside className="nova-sidebar hidden lg:block">
+          <SidebarContent collapsed={collapsed} />
+        </aside>
+        <WorkspaceDialog
+          open={mobileOpen}
+          onClose={() => setMobileOpen(false)}
+          label="Workspace navigation"
+          className="nova-mobile-nav"
+        >
+          <button
+            type="button"
+            className="nova-mobile-close"
+            aria-label="Close navigation"
+            onClick={() => setMobileOpen(false)}
+          >
+            <X size={20} />
+          </button>
+          <SidebarContent collapsed={false} onNavigate={() => setMobileOpen(false)} />
+        </WorkspaceDialog>
+        <div className="nova-workspace-body">
+          <header className="nova-topbar">
             <div className="flex min-w-0 items-center gap-3">
               <Button
-                type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Open navigation"
                 className="lg:hidden"
+                aria-label="Open navigation"
                 onClick={() => setMobileOpen(true)}
               >
-                <Menu className="h-4 w-4" aria-hidden="true" />
+                <Menu size={20} />
               </Button>
               <Button
-                type="button"
                 variant="ghost"
                 size="icon"
-                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
                 className="hidden lg:inline-flex"
-                onClick={() => setCollapsed((value) => !value)}
+                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                onClick={toggleSidebar}
               >
-                {collapsed ? (
-                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-                )}
+                {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
               </Button>
-              <div className="hidden min-w-0 items-center gap-2 text-sm text-muted-foreground md:flex">
-                {breadcrumbs.map((breadcrumb, index) => (
-                  <React.Fragment key={breadcrumb}>
-                    {index > 0 ? <span>/</span> : null}
-                    <span className={cn(index === breadcrumbs.length - 1 && "font-medium text-foreground")}>
-                      {breadcrumb}
-                    </span>
-                  </React.Fragment>
-                ))}
+              <div className="nova-breadcrumb">
+                <span className="hidden sm:inline">Workspace</span>
+                <ChevronRight size={13} className="hidden sm:inline" />
+                <strong>{page?.title ?? "Overview"}</strong>
               </div>
             </div>
-
-            <SearchInput
-              className="hidden w-full max-w-md md:block"
-              placeholder="Search conversations, customers, orders"
-            />
-
-            <div className="flex items-center gap-2">
-              <Badge variant="warning" className="hidden sm:inline-flex">
-                Setup
-              </Badge>
+            <button
+              className="nova-search-trigger"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Find a page, Control or Command K"
+            >
+              <Search size={17} />
+              <span>Jump to a page...</span>
+              <kbd>⌘ K</kbd>
+            </button>
+            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Search"
-                className="md:hidden"
-                type="button"
+                className="xl:hidden"
+                aria-label="Find a page"
+                onClick={() => setSearchOpen(true)}
               >
-                <Search className="h-4 w-4" aria-hidden="true" />
+                <Search size={19} />
               </Button>
+              <ThemeToggle />
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Toggle color theme"
-                type="button"
-                onClick={() => setTheme(isDark ? "light" : "dark")}
+                aria-label="Open notifications"
+                onClick={() => setNotificationsOpen(true)}
               >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                <Bell size={19} />
               </Button>
-              <div className="relative">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Notifications"
-                  type="button"
-                  onClick={() => setNotificationsOpen((value) => !value)}
-                >
-                  <Bell className="h-4 w-4" />
-                </Button>
-                {notificationsOpen ? (
-                  <div className="absolute right-0 top-11 z-30 w-80 rounded-lg border bg-card p-3 shadow-panel">
-                    <p className="text-sm font-semibold">Notifications</p>
-                    <div className="mt-3 space-y-2">
-                      {["Campaign audience synced", "AI confidence dipped on bulk quotes", "Invoice draft ready"].map(
-                        (item) => (
-                          <div key={item} className="rounded-lg border bg-background p-3 text-sm">
-                            {item}
-                            <p className="mt-1 text-xs text-muted-foreground">Just now</p>
-                          </div>
-                        )
-                      )}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-              <div className="relative">
+              <span className="nova-topbar-divider" />
+              <div
+                ref={profileRef}
+                className="relative"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                    setProfileOpen(false);
+                }}
+              >
                 <button
+                  ref={profileButton}
                   type="button"
-                  className="flex items-center gap-2 rounded-lg border bg-card px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                  className="nova-profile-trigger"
+                  aria-label="Account menu"
+                  aria-expanded={profileOpen}
+                  aria-controls="nova-profile-panel"
                   onClick={() => setProfileOpen((value) => !value)}
-                  aria-haspopup="menu"
                 >
-                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-foreground text-xs font-semibold text-background">
-                    {userInitial}
+                  <span className="nova-user-avatar">{userInitial}</span>
+                  <span className="hidden min-w-0 text-left sm:block">
+                    <strong>{user?.name ?? "Your account"}</strong>
+                    <small>{activeTenant?.role.toLowerCase() ?? "Member"}</small>
                   </span>
-                  <span className="hidden max-w-36 truncate text-xs sm:block">
-                    <span className="block truncate font-medium">{user?.name ?? "User"}</span>
-                    <span className="block truncate text-muted-foreground">{user?.email}</span>
-                  </span>
-                  <ChevronDown className="hidden h-4 w-4 text-muted-foreground sm:block" />
+                  <ChevronDown size={14} className="hidden sm:block" />
                 </button>
                 {profileOpen ? (
-                  <div
-                    role="menu"
-                    className="absolute right-0 top-12 z-30 w-56 rounded-lg border bg-card p-1 shadow-panel"
-                  >
-                    <Link
-                      href="/settings"
-                      className="flex items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-accent"
-                      role="menuitem"
-                    >
-                      <Settings className="h-4 w-4" aria-hidden="true" />
-                      Settings
+                  <div id="nova-profile-panel" className="nova-profile-panel">
+                    <div className="nova-profile-info">
+                      <strong>{user?.name ?? "Your account"}</strong>
+                      <span>{user?.email}</span>
+                    </div>
+                    <Link href="/select-tenant">
+                      <ArrowUpRight size={16} />
+                      Switch workspace
+                    </Link>
+                    <Link href="/settings">
+                      <Settings size={16} />
+                      Workspace settings
+                    </Link>
+                    <Link href="/notifications">
+                      <CircleHelp size={16} />
+                      Phone notification setup
                     </Link>
                     <button
-                      type="button"
-                      className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-accent"
-                      onClick={logout}
-                      role="menuitem"
+                      disabled={signingOut}
+                      onClick={() => {
+                        setSigningOut(true);
+                        setLogoutError("");
+                        void logout()
+                          .catch(() => setLogoutError("Could not sign out. Please try again."))
+                          .finally(() => setSigningOut(false));
+                      }}
                     >
-                      <LogOut className="h-4 w-4" aria-hidden="true" />
-                      Logout
+                      <LogOut size={16} />
+                      {signingOut ? "Signing out…" : "Sign out"}
                     </button>
+                    {logoutError ? (
+                      <p role="alert" className="p-3 text-xs text-destructive">
+                        {logoutError}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
             </div>
-          </div>
-        </header>
-
-        <motion.main
-          key={pathname}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: "easeOut" }}
-          className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8"
+          </header>
+          <main id="main-content" tabIndex={-1} className="nova-main" data-page={pathname.slice(1)}>
+            {children}
+            <footer className="nova-page-footer">
+              <span>Space to do your best work.</span>
+              <span>
+                NovaChat <span aria-hidden="true">✦</span>
+              </span>
+            </footer>
+          </main>
+        </div>
+        <CommandSearch open={searchOpen} onClose={() => setSearchOpen(false)} />
+        <WorkspaceDialog
+          open={notificationsOpen}
+          onClose={() => setNotificationsOpen(false)}
+          label="Workspace notifications"
+          className="nova-notification-dialog"
         >
-          {children}
-        </motion.main>
+          <div className="nova-dialog-heading">
+            <div>
+              <span className="nova-eyebrow">YOUR WORKSPACE</span>
+              <h2>Stay in the loop.</h2>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Close notifications"
+              onClick={() => setNotificationsOpen(false)}
+            >
+              <X size={19} />
+            </Button>
+          </div>
+          {activeTenant ? (
+            <WorkspaceNotifications
+              key={activeTenant.id}
+              tenantId={activeTenant.id}
+              close={() => setNotificationsOpen(false)}
+            />
+          ) : (
+            <p>Select a workspace to view notifications.</p>
+          )}
+        </WorkspaceDialog>
       </div>
-    </div>
+    </MotionConfig>
   );
 }

@@ -475,6 +475,7 @@ export class WhatsAppService {
             await aiAssistantEngineService.handleIncomingMessage({
               tenantId: account.tenantId,
               conversationId: processedIncoming.conversation.id,
+              incomingMessageId: processedIncoming.message.id,
               source: "whatsapp"
             });
             processed.messages += 1;
@@ -552,7 +553,7 @@ export class WhatsAppService {
     });
   }
 
-  async sendTemplate(tenantId: string, input: SendWhatsAppTemplateInput) {
+  async sendTemplate(tenantId: string, input: SendWhatsAppTemplateInput, beforeDispatch?: () => Promise<void>) {
     return this.sendAndStore(tenantId, input, {
       type: "template",
       template: {
@@ -562,7 +563,7 @@ export class WhatsAppService {
         },
         components: input.components
       }
-    });
+    }, beforeDispatch);
   }
 
   async sendButtons(tenantId: string, input: SendWhatsAppButtonsInput) {
@@ -605,7 +606,8 @@ export class WhatsAppService {
   private async sendAndStore(
     tenantId: string,
     input: { accountId: string; to: string },
-    messagePayload: Record<string, unknown>
+    messagePayload: Record<string, unknown>,
+    beforeDispatch?: () => Promise<void>
   ) {
     const account = await prisma.whatsAppAccount.findFirst({
       where: {
@@ -626,10 +628,22 @@ export class WhatsAppService {
       ...messagePayload
     };
 
+    const recipient = await prisma.customer.findFirst({
+      where: {
+        tenantId,
+        phone: { in: [normalizePhone(input.to), input.to.replace(/\D/g, ""), `+${input.to.replace(/\D/g, "")}`] },
+        OR: [{ status: { not: "ACTIVE" } }, { deletedAt: { not: null } }]
+      },
+      select: { status: true, deletedAt: true }
+    });
+    if (recipient) {
+      throw forbidden("Messaging is disabled for this customer.");
+    }
     const reservation = await usageService.reserveWhatsappMessage(tenantId);
     let response: Awaited<ReturnType<WhatsAppCloudClient["sendMessage"]>>;
 
     try {
+      await beforeDispatch?.();
       response = await cloudClient.sendMessage({
         phoneNumberId: account.phoneNumberId,
         accessToken: decryptSecret(account.encryptedAccessToken),
@@ -673,6 +687,7 @@ export class WhatsAppService {
       where: {
         tenantId,
         customerId: customer.id,
+        whatsappAccountId: account.id,
         status: { in: ["OPEN", "PENDING"] },
         deletedAt: null
       },

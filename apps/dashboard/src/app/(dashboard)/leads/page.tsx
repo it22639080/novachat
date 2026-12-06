@@ -1,4 +1,5 @@
 "use client";
+import { PageTitle } from "@/components/dashboard/page-title";
 
 import * as React from "react";
 import { motion } from "framer-motion";
@@ -205,9 +206,9 @@ export default function LeadsPage() {
           <div className="inline-flex rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
             CRM / Pipeline
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Leads CRM</h1>
+          <PageTitle className="mt-3 text-2xl font-semibold tracking-tight">Leads CRM</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
-            Track opportunities, reminders, ownership, expected close dates, and AI scoring placeholders.
+            Turn conversations into opportunities. Keep every follow-up and next step in view.
           </p>
         </div>
         <Button type="button" variant="outline" onClick={() => void loadKanban()}>

@@ -8,7 +8,8 @@ import type {
   CampaignUpdateInput,
   TemplatesQuery
 } from "@novachat/shared-types";
-import { badRequest, notFound } from "../../shared/errors/app-error.js";
+import { AppError, badRequest, conflict, notFound } from "../../shared/errors/app-error.js";
+import { assertCampaignDispatch } from "./campaign-dispatch-guard.js";
 import { createPagination } from "../../shared/pagination/create-pagination.js";
 import { campaignQueue } from "../../infrastructure/queue/queue.js";
 import { logger } from "../../infrastructure/logger/logger.js";
@@ -196,6 +197,7 @@ export class CampaignService {
   }
 
   async createCampaign(tenantId: string, input: CampaignInput) {
+    if (input.status !== "DRAFT") throw badRequest("Create a draft, then use Send now or Schedule.");
     const template = await this.resolveApprovedTemplate(tenantId, input.templateId, input.templateName, input.languageCode);
     const accountId = await this.resolveAccountId(tenantId, input.whatsappAccountId);
     const audience = {
@@ -245,8 +247,10 @@ export class CampaignService {
 
   async updateCampaign(tenantId: string, id: string, input: CampaignUpdateInput) {
     await this.assertEditable(tenantId, id);
-    const campaign = await prisma.campaign.update({
-      where: { id },
+    if (input.status !== undefined && input.status !== "DRAFT") throw badRequest("Use Schedule, Send now or Stop to change campaign status.");
+    if (input.whatsappAccountId) await this.resolveAccountId(tenantId, input.whatsappAccountId);
+    const campaign = await prisma.campaign.updateMany({
+      where: { id, tenantId, deletedAt: null, status: "DRAFT" },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.whatsappAccountId !== undefined ? { whatsappAccountId: input.whatsappAccountId } : {}),
@@ -255,10 +259,9 @@ export class CampaignService {
         ...(input.scheduledAt !== undefined ? { scheduledAt: input.scheduledAt } : {}),
         ...(input.audience !== undefined ? { audience: input.audience as Prisma.InputJsonValue } : {})
       },
-      include: { recipients: { where: { deletedAt: null }, orderBy: { createdAt: "asc" } } }
     });
-
-    return serializeCampaign(campaign);
+    if (campaign.count !== 1) throw conflict("Campaign changed. Refresh before editing.");
+    return this.campaign(tenantId, id);
   }
 
   async deleteCampaign(tenantId: string, id: string) {
@@ -281,24 +284,23 @@ export class CampaignService {
   }
 
   async schedule(tenantId: string, id: string, input: CampaignScheduleInput) {
-    const campaign = await prisma.campaign.update({
-      where: { id },
+    await this.findCampaign(tenantId, id);
+    const result = await prisma.campaign.updateMany({
+      where: { id, tenantId, deletedAt: null, status: { in: ["DRAFT", "SCHEDULED", "PAUSED"] } },
       data: {
         status: "SCHEDULED",
         scheduledAt: input.scheduledAt
       },
-      include: { recipients: { where: { deletedAt: null }, orderBy: { createdAt: "asc" } } }
     });
-
-    if (campaign.tenantId !== tenantId || campaign.deletedAt) {
-      throw notFound("Campaign not found");
-    }
-
-    await this.enqueueCampaign(campaign.id, campaign.tenantId, input.scheduledAt);
-    return serializeCampaign(campaign);
+    if (result.count !== 1) throw conflict("This campaign can no longer be scheduled.");
+    await this.enqueueCampaign(id, tenantId, input.scheduledAt);
+    return this.campaign(tenantId, id);
   }
 
   async sendNow(tenantId: string, id: string) {
+    await this.findCampaign(tenantId, id);
+    const changed = await prisma.campaign.updateMany({ where: { id, tenantId, deletedAt: null, status: { in: ["DRAFT", "SCHEDULED", "PAUSED"] } }, data: { status: "SCHEDULED", scheduledAt: new Date() } });
+    if (changed.count !== 1) throw conflict("This campaign can no longer be launched.");
     const campaign = await this.findCampaign(tenantId, id);
     await this.enqueueCampaign(campaign.id, tenantId);
     return {
@@ -313,13 +315,11 @@ export class CampaignService {
       throw badRequest("Only scheduled or running campaigns can be stopped.");
     }
 
-    const updated = await prisma.campaign.update({
-      where: { id },
+    await prisma.campaign.updateMany({
+      where: { id, tenantId, deletedAt: null, status: { in: ["SCHEDULED", "RUNNING", "PAUSED"] } },
       data: { status: "CANCELLED" },
-      include: { recipients: { where: { deletedAt: null }, orderBy: { createdAt: "asc" } } }
     });
-
-    return serializeCampaign(updated);
+    return this.campaign(tenantId, id);
   }
 
   async analytics(tenantId: string, id: string) {
@@ -347,7 +347,7 @@ export class CampaignService {
 
   async processCampaign(campaignId: string, tenantId: string) {
     const campaign = await this.findCampaign(tenantId, campaignId);
-    if (campaign.status === "CANCELLED" || campaign.status === "COMPLETED") {
+    if (!["DRAFT", "SCHEDULED", "PAUSED"].includes(campaign.status) || campaign.scheduledAt && campaign.scheduledAt > new Date()) {
       return { skipped: true, reason: "campaign_not_runnable" };
     }
 
@@ -355,22 +355,24 @@ export class CampaignService {
       throw badRequest("Campaign requires a WhatsApp account and approved template.");
     }
 
-    await prisma.campaign.update({ where: { id: campaign.id }, data: { status: "RUNNING" } });
+    const claimed = await prisma.campaign.updateMany({ where: { id: campaign.id, tenantId, deletedAt: null, status: campaign.status, scheduledAt: campaign.scheduledAt }, data: { status: "RUNNING" } });
+    if (claimed.count !== 1) return { skipped: true, reason: "campaign_changed" };
 
     const audience = customFields(campaign.audience);
     const languageCode = typeof audience.languageCode === "string" ? audience.languageCode : "en_US";
     const components = Array.isArray(audience.components) ? audience.components : [];
     const pending = campaign.recipients.filter((recipient) => recipient.status === "PENDING");
-    await billingService.assertPlanAllowance(tenantId, "monthlyCampaignSends", pending.length);
+    try { await billingService.assertPlanAllowance(tenantId, "monthlyCampaignSends", pending.length); }
+    catch (error) { await prisma.campaign.updateMany({ where: { id: campaign.id, tenantId, status: "RUNNING", deletedAt: null }, data: { status: "FAILED" } }); throw error; }
     let sent = 0;
     let failed = 0;
 
     for (const recipient of pending) {
       const current = await prisma.campaign.findFirst({
-        where: { id: campaign.id, tenantId },
+        where: { id: campaign.id, tenantId, deletedAt: null },
         select: { status: true }
       });
-      if (!current || current.status === "CANCELLED" || current.status === "PAUSED") {
+      if (!current || current.status !== "RUNNING") {
         break;
       }
 
@@ -381,13 +383,14 @@ export class CampaignService {
           templateName: campaign.templateName,
           languageCode,
           components
-        });
+        }, () => assertCampaignDispatch(tenantId, campaign.id, recipient.id));
         await prisma.campaignRecipient.update({
           where: { id: recipient.id },
           data: { status: "SENT", sentAt: new Date(), error: null }
         });
         sent += 1;
       } catch (error) {
+        if (error instanceof AppError && error.code === "CAMPAIGN_BLOCKED") continue;
         const message = error instanceof Error ? error.message : "Campaign send failed";
         await prisma.campaignRecipient.update({
           where: { id: recipient.id },
@@ -403,8 +406,8 @@ export class CampaignService {
       where: { tenantId, campaignId: campaign.id, status: "PENDING", deletedAt: null }
     });
 
-    await prisma.campaign.update({
-      where: { id: campaign.id },
+    await prisma.campaign.updateMany({
+      where: { id: campaign.id, tenantId, deletedAt: null, status: "RUNNING" },
       data: { status: remaining ? "PAUSED" : failed && !sent ? "FAILED" : "COMPLETED" }
     });
 
@@ -540,8 +543,8 @@ export class CampaignService {
 
   private async assertEditable(tenantId: string, id: string) {
     const campaign = await this.findCampaign(tenantId, id);
-    if (["RUNNING", "COMPLETED"].includes(campaign.status)) {
-      throw badRequest("Running or completed campaigns cannot be edited.");
+    if (campaign.status !== "DRAFT") {
+      throw badRequest("Only draft campaigns can be edited. Create a new draft for a cancelled or completed campaign.");
     }
   }
 }

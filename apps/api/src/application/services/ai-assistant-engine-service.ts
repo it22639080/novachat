@@ -1,3 +1,4 @@
+import { AiAgentService } from "./ai-agent-service.js";
 import { Prisma, prisma } from "@novachat/database";
 import type {
   AiLogsQuery,
@@ -20,9 +21,12 @@ import { createPagination } from "../../shared/pagination/create-pagination.js";
 import { AppError, badGateway, notFound, serviceUnavailable } from "../../shared/errors/app-error.js";
 import { UsageService } from "./usage-service.js";
 
+import { assertSubscriptionAccess, assertConversationMessagingAccess, isMessagingAccessBlocked } from "./subscription-billing.js";
+
 type IncomingAiParams = {
   tenantId: string;
   conversationId: string;
+  incomingMessageId?: string;
   source: "simulator" | "whatsapp";
 };
 
@@ -32,6 +36,7 @@ const messageProcessingService = new MessageProcessingService();
 const knowledgeService = new KnowledgeService();
 const usageService = new UsageService();
 const chatbotService = new ChatbotService();
+const agentService = new AiAgentService();
 const defaultAiModel = "gpt-4o-mini";
 const invalidModelAliases: Record<string, string> = {
   "gpt-4.0-mini": defaultAiModel,
@@ -55,6 +60,7 @@ function serializeSettings(settings: TenantAiSettingsRecord) {
     modelName: settings.modelName,
     temperature: Number(settings.temperature),
     businessName: settings.businessName,
+    businessCategory: settings.businessCategory,
     businessDescription: settings.businessDescription,
     tone: settings.tone,
     supportedLanguages: settings.supportedLanguages,
@@ -170,6 +176,7 @@ export class AiAssistantEngineService {
           ? { temperature: new Prisma.Decimal(input.temperature) }
           : {}),
         ...(input.businessName !== undefined ? { businessName: input.businessName ?? null } : {}),
+        ...(input.businessCategory !== undefined ? { businessCategory: input.businessCategory } : {}),
         ...(input.businessDescription !== undefined
           ? { businessDescription: input.businessDescription ?? null }
           : {}),
@@ -279,6 +286,16 @@ export class AiAssistantEngineService {
   }
 
   async handleIncomingMessage(params: IncomingAiParams) {
+    try {
+      return await this.handleAllowedIncomingMessage(params);
+    } catch (error) {
+      if (isMessagingAccessBlocked(error)) return { skipped: true, reason: error.code.toLowerCase() };
+      throw error;
+    }
+  }
+
+  private async handleAllowedIncomingMessage(params: IncomingAiParams) {
+    await assertSubscriptionAccess(params.tenantId);
     const conversation = await prisma.conversation.findFirst({
       where: {
         id: params.conversationId,
@@ -300,6 +317,10 @@ export class AiAssistantEngineService {
       throw notFound("Conversation not found");
     }
 
+    if (conversation.customer.deletedAt || conversation.customer.status !== "ACTIVE") {
+      return { skipped: true, reason: "customer_inactive" };
+    }
+
     if (!conversation.aiEnabled) {
       return { skipped: true, reason: "conversation_ai_disabled" };
     }
@@ -311,7 +332,13 @@ export class AiAssistantEngineService {
       return { skipped: true, reason: "human_handover_active" };
     }
 
-    const latestInbound = conversation.messages.find((message) => message.direction === "INBOUND");
+    const latestInbound = params.incomingMessageId
+      ? await prisma.message.findFirst({ where: {
+          id: params.incomingMessageId, tenantId: params.tenantId, conversationId: conversation.id,
+          direction: "INBOUND", deletedAt: null
+        } })
+      : conversation.messages.find((message) => message.direction === "INBOUND");
+    if (!latestInbound) return { skipped: true, reason: "no_inbound_message" };
     const latestText = latestInbound?.text ?? "";
 
     if (containsHandoverKeyword(latestText, settings.handoverKeywords)) {
@@ -323,8 +350,12 @@ export class AiAssistantEngineService {
       return { skipped: true, reason: "handover_keyword_detected" };
     }
 
-    const flowResult = await chatbotService.executePublishedFlow(params.tenantId, latestText);
-    if (flowResult.handled && flowResult.replies.length > 0) {
+    const activeAgent = await agentService.liveAgent(params.tenantId, conversation.whatsappAccountId);
+    const pendingAgentAction = activeAgent && await agentService.hasPendingAction(params.tenantId, activeAgent.id, conversation.id, params.incomingMessageId);
+    const flowResult = !activeAgent || (activeAgent.assignedChatbotId && !pendingAgentAction)
+      ? await chatbotService.executePublishedFlow(params.tenantId, latestText, conversation.id, activeAgent?.assignedChatbotId ?? undefined)
+      : { handled: false, replies: [] as string[], handover: false };
+    if (flowResult.handled) {
       if (flowResult.handover) {
         await prisma.conversation.update({
           where: { id: conversation.id },
@@ -332,14 +363,14 @@ export class AiAssistantEngineService {
         });
       }
 
-      const reply = await this.sendAiReply({
+      const reply = flowResult.replies.length ? await this.sendAiReply({
         tenantId: params.tenantId,
         conversationId: conversation.id,
         source: params.source,
         text: flowResult.replies.join("\n\n"),
         whatsappAccountId: conversation.whatsappAccountId,
         customerPhone: conversation.customer.phone
-      });
+      }) : null;
 
       return {
         skipped: false,
@@ -347,6 +378,25 @@ export class AiAssistantEngineService {
         flow: flowResult,
         reply
       };
+    }
+
+    if (activeAgent) {
+      try {
+      const generated = await agentService.replyForConversation(params.tenantId, activeAgent.id, {
+        message: latestText, customerName: conversation.customer.name ?? undefined, customerPhone: conversation.customer.phone
+      }, conversation.id, params.incomingMessageId);
+      const currentAgent = await agentService.liveAgent(params.tenantId, conversation.whatsappAccountId);
+      if (currentAgent?.id !== activeAgent.id) return { skipped: true, reason: "agent_routing_changed" };
+      const reply = await this.sendAiReply({ tenantId: params.tenantId, conversationId: conversation.id, source: params.source,
+        text: generated.reply, whatsappAccountId: conversation.whatsappAccountId, customerPhone: conversation.customer.phone });
+      return { skipped: false, source: "ai_agent", agentId: activeAgent.id, reply };
+      } catch (error) {
+        if (error instanceof AppError && error.code.includes("LIMIT")) {
+          await this.markHumanHandoverForLimit(params.tenantId, conversation.id, settings, error.message);
+          return { skipped: true, reason: error.code.toLowerCase() };
+        }
+        throw error;
+      }
     }
 
     if (!settings.isEnabled) {
@@ -411,6 +461,7 @@ export class AiAssistantEngineService {
     whatsappAccountId: string | null;
     customerPhone: string;
   }) {
+    await assertConversationMessagingAccess(input.tenantId, input.conversationId);
     if (input.source === "simulator") {
       return messageProcessingService.processOutgoing({
         tenantId: input.tenantId,
@@ -440,8 +491,9 @@ export class AiAssistantEngineService {
     return [
       {
         role: "system",
-        content: buildSystemPrompt({
+        content: "You answer questions only. You cannot create orders, make bookings, send reminders, or confirm payments. Never claim to have completed these actions; direct the customer to our team.\n" + buildSystemPrompt({
           businessName: settings.businessName,
+          businessCategory: settings.businessCategory,
           businessDescription: settings.businessDescription,
           tone: settings.tone,
           supportedLanguages: settings.supportedLanguages,
